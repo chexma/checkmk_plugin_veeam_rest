@@ -163,6 +163,70 @@ def parse_json_section(string_table: StringTable) -> list[dict[str, Any]] | dict
         return None
 
 
+_MALWARE_SEVERITY = {"Clean": 0, "Informative": 1, "Suspicious": 2, "Infected": 3}
+_ISSUE_SEVERITY = {"Warning": 1, "Failed": 2}
+
+
+def _restore_point_time(record: Mapping[str, Any]) -> str:
+    # ISO 8601 timestamps of one API in UTC compare correctly as strings
+    return (record.get("latestRestorePoint") or {}).get("creationTime") or ""
+
+
+def merge_backup_records(records: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Merge the records of one machine sent by several Veeam backup servers.
+
+    The record with the newest restore point is the base; the highest restore
+    point count, a failed last run, the worst warning and malware findings of
+    all records are kept (same rules as the special agent's merge of several
+    backup chains).
+    """
+    if not records:
+        return None
+    if len(records) == 1:
+        return records[0]
+    merged = dict(
+        max(records, key=lambda r: (_restore_point_time(r), r.get("restorePointsCount") or 0))
+    )
+    merged["restorePointsCount"] = max(r.get("restorePointsCount") or 0 for r in records)
+    merged["lastRunFailed"] = any(r.get("lastRunFailed") for r in records)
+    warnings = [r["warningInfo"] for r in records if r.get("warningInfo")]
+    if warnings:
+        merged["warningInfo"] = max(
+            warnings, key=lambda w: _ISSUE_SEVERITY.get(w.get("severity"), 0)
+        )
+    statuses = [r.get("worstMalwareStatus") for r in records] + [
+        (r.get("latestRestorePoint") or {}).get("malwareStatus") for r in records
+    ]
+    worst = max(
+        (s for s in statuses if _MALWARE_SEVERITY.get(s, 0) >= _MALWARE_SEVERITY["Suspicious"]),
+        key=lambda s: _MALWARE_SEVERITY[s],
+        default=None,
+    )
+    if worst is not None:
+        merged["worstMalwareStatus"] = worst
+    return merged
+
+
+def parse_backup_records(string_table: StringTable) -> dict[str, Any] | None:
+    """Parse a piggyback backup section: one JSON document per line.
+
+    The same machine can be backed up by several Veeam backup servers. Their
+    piggyback data ends up in one section, so each line is parsed on its own
+    and the records are merged.
+    """
+    records = []
+    for line in string_table:
+        if not line or not line[0].strip():
+            continue
+        try:
+            record = json.loads(line[0])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return merge_backup_records(records)
+
+
 # =============================================================================
 # RATE & DURATION PARSING
 # =============================================================================
@@ -381,6 +445,14 @@ def yield_backup_metrics(
     if task_data:
         progress = task_data.get("progress") or {}
 
+        if task_data.get("source") == "jobSession":
+            job_result = (task_data.get("result") or {}).get("result")
+            yield Result(
+                state=State.OK,
+                notice=f"Last job session: {job_result or 'unknown'} "
+                "(no task data for this backup type, result taken from the job)",
+            )
+
         # Processed size
         processed_size = progress.get("processedSize")
         if processed_size is not None:
@@ -434,6 +506,15 @@ def yield_backup_metrics(
             status_state = get_malware_state(malware_status, params)
             yield Result(state=status_state, summary=f"Malware scan: {malware_status}")
 
+    # Suspicious/Infected found on an older restore point than the latest one
+    worst_malware = data.get("worstMalwareStatus")
+    if worst_malware and worst_malware != (latest_rp or {}).get("malwareStatus"):
+        yield Result(
+            state=get_malware_state(worst_malware, params),
+            summary=f"Older restore point malware scan: {worst_malware}",
+        )
+
+    if latest_rp:
         # Size from restore point (fallback if no task data)
         if not task_data or not (task_data.get("progress") or {}).get("processedSize"):
             original_size = latest_rp.get("originalSize")

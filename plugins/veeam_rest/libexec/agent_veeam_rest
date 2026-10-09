@@ -146,6 +146,7 @@ class VeeamRedactor:
         "repositoryId": "REPOID",
         "serverId": "SERVERID",
         "backupId": "BACKUPID",
+        "jobId": "JOBID",
         "sessionId": "SESSIONID",
         "parentSessionId": "SESSIONID",
         "objectId": "OBJID",
@@ -240,7 +241,11 @@ class VeeamRedactor:
 
 class VeeamAPIError(Exception):
     """Custom exception for Veeam API errors."""
-    pass
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        # HTTP status code, if the API answered with an HTTP error
+        self.status = status
 
 
 class TokenStore:
@@ -311,6 +316,7 @@ class VeeamRestAPI:
             "Accept": "application/json",
         })
         self._backup_info_map: dict[str, dict] | None = None
+        self._job_states: list[dict] | None = None
         self._username = username
         self._password = password
         self._token_store = token_store
@@ -427,7 +433,7 @@ class VeeamRestAPI:
         except requests.exceptions.Timeout:
             raise VeeamAPIError(f"Request timeout for {endpoint}")
         except requests.exceptions.HTTPError as e:
-            raise VeeamAPIError(f"HTTP Error for {endpoint}: {e}")
+            raise VeeamAPIError(f"HTTP Error for {endpoint}: {e}", status=e.response.status_code)
         except json.JSONDecodeError:
             raise VeeamAPIError(f"Invalid JSON response from {endpoint}")
 
@@ -489,8 +495,14 @@ class VeeamRestAPI:
         return self._get("/api/v1/serverInfo")
 
     def get_job_states(self) -> list[dict]:
-        """Get all job states."""
-        return self._get_paginated("/api/v1/jobs/states")
+        """Get all job states (fetched once per agent run)."""
+        if self._job_states is None:
+            self._job_states = self._get_paginated("/api/v1/jobs/states")
+        return self._job_states
+
+    def get_session(self, session_id: str) -> dict:
+        """Get a single session (e.g. the current session of a job)."""
+        return self._get(f"/api/v1/sessions/{session_id}")
 
     def get_sessions(self, created_after: str | None = None) -> list[dict]:
         """Get sessions, optionally filtered by creation time."""
@@ -570,11 +582,12 @@ class VeeamRestAPI:
         carry a `backupId` while backup objects do not (see BackupObjectModel).
 
         Returns:
-            Dict mapping backup ID to {jobName, jobType, repositoryName}.
+            Dict mapping backup ID to {jobId, jobName, jobType, repositoryName}.
         """
         if self._backup_info_map is None:
             self._backup_info_map = {
                 b["id"]: {
+                    "jobId": b.get("jobId"),
                     "jobName": b.get("name"),
                     "jobType": b.get("jobType"),
                     "repositoryName": b.get("repositoryName"),
@@ -722,12 +735,9 @@ class VeeamRestAPI:
 
             result.append(obj)
 
-        deduplicated = deduplicate_backup_objects(result)
-        if len(deduplicated) != len(result):
-            logger.debug("Removed %d duplicate backup objects (same name in several backup chains)",
-                         len(result) - len(deduplicated))
-        result = deduplicated
-
+        # Objects with the same name (one per backup chain) are kept here: each one
+        # gets the restore points of its own chain in enrich_backup_objects() and
+        # they are merged by merge_backup_objects() afterwards.
         logger.info("Enriched %d backup objects with job info", len(result))
         return result
 
@@ -898,29 +908,252 @@ def enrich_task_data(tasks: list[dict], server_name: str, job_type_lookup: dict[
     return tasks
 
 
-def deduplicate_backup_objects(objects: list[dict]) -> list[dict]:
-    """Keep exactly one backup object per name (case-insensitive).
+MALWARE_SEVERITY = {"Clean": 0, "Informative": 1, "Suspicious": 2, "Infected": 3}
+"""Malware statuses that are worse than the latest scan if found on an older restore point."""
 
-    A VM that is part of several backup chains (e.g. a primary job and a
-    backup copy job) can be returned more than once by /api/v1/backupObjects.
-    Services and piggyback hosts are keyed by name, so duplicates would yield
-    two JSON documents in one piggyback section and break parsing.
-    The object with the most restore points wins.
+ISSUE_SEVERITY = {"Warning": 1, "Failed": 2}
+
+
+def _iso_epoch(value: Any) -> float | None:
+    """Parse an ISO 8601 timestamp to unix time, None if missing or invalid."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _newest_restore_point(points: list[dict]) -> dict | None:
+    dated = [
+        (epoch, rp)
+        for rp in points
+        if (epoch := _iso_epoch(rp.get("creationTime"))) is not None
+    ]
+    return max(dated, key=lambda item: item[0])[1] if dated else None
+
+
+def _worst_malware_status(statuses: list[Any]) -> str | None:
+    """The worst Suspicious/Infected status of the given ones, None if there is none."""
+    relevant = [
+        s
+        for s in statuses
+        if MALWARE_SEVERITY.get(s, 0) >= MALWARE_SEVERITY["Suspicious"]
+    ]
+    return max(relevant, key=lambda s: MALWARE_SEVERITY[s], default=None)
+
+
+def _restore_point_object_id(point: dict, candidates: list[dict]) -> str | None:
+    """Pick which object of a backup chain a restore point belongs to.
+
+    A chain with a single object is unambiguous. The restore point's own name
+    is not reliable for that (e.g. a Linux agent's restore point is named by
+    IP address, the object by host name).
+
+    A chain shared by several objects (e.g. a file backup job with several
+    shares) suffixes the restore point names with " Id: <n>"; without it, the
+    name identifies the object.
     """
-    unique_by_name: dict[str, dict] = {}
-    for obj in objects:
-        name = obj.get("name")
-        if not name:
-            continue
+    if len(candidates) == 1:
+        object_id = candidates[0].get("id")
+        return object_id if isinstance(object_id, str) else None
+    point_name = point.get("name")
+    if not isinstance(point_name, str):
+        return None
+    base_name = point_name.rsplit(" Id: ", 1)[0].lower()
+    for obj in candidates:
+        if (obj.get("name") or "").lower() == base_name and isinstance(
+            obj.get("id"), str
+        ):
+            return obj["id"]
+    return None
+
+
+def group_restore_points_by_object(
+    api: "VeeamRestAPI",
+    backup_objects: list[dict],
+    restore_points: list[dict],
+) -> dict[str, list[dict]]:
+    """Map backup object ID -> its restore points.
+
+    Restore points reference their backup chain via `backupId`; the chain's
+    objects (GET /api/v1/backups/{id}/objects) tell which object a point belongs
+    to. Only chains that have restore points are looked up.
+
+    If a chain cannot be resolved, or a point cannot be attributed within it,
+    the point is matched by name (and platform, if possible) instead.
+    """
+    known_ids = {obj["id"] for obj in backup_objects if isinstance(obj.get("id"), str)}
+    id_by_name_platform: dict[tuple[str, Any], str] = {}
+    id_by_name: dict[str, str] = {}
+    for obj in backup_objects:
+        if isinstance(obj.get("id"), str) and obj.get("name"):
+            id_by_name_platform[(obj["name"].lower(), obj.get("platformId"))] = obj[
+                "id"
+            ]
+            id_by_name[obj["name"].lower()] = obj["id"]
+
+    def by_name(name: Any, platform_id: Any) -> str | None:
+        if not isinstance(name, str) or not name:
+            return None
         key = name.lower()
-        existing = unique_by_name.get(key)
-        if existing is None or (obj.get("restorePointsCount") or 0) > (existing.get("restorePointsCount") or 0):
-            unique_by_name[key] = obj
-    return list(unique_by_name.values())
+        return id_by_name_platform.get((key, platform_id)) or id_by_name.get(key)
+
+    chains: dict[str, list[dict]] = {}
+    for backup_id in sorted(
+        {rp["backupId"] for rp in restore_points if rp.get("backupId")}
+    ):
+        try:
+            chains[backup_id] = api.get_backup_objects_for_backup(backup_id)
+        except VeeamAPIError as e:
+            logger.info(
+                "Cannot resolve objects of backup %s, matching by name: %s",
+                backup_id,
+                e,
+            )
+    logger.debug("Resolved objects of %d backup chains", len(chains))
+
+    points: dict[str, list[dict]] = {}
+    for rp in restore_points:
+        candidates = chains.get(rp.get("backupId") or "", [])
+        object_id = _restore_point_object_id(rp, candidates)
+        if object_id is not None and object_id not in known_ids:
+            # The chain's object is not listed in /api/v1/backupObjects under this ID
+            chain_object = next(obj for obj in candidates if obj.get("id") == object_id)
+            object_id = by_name(
+                chain_object.get("name"), chain_object.get("platformId")
+            )
+        if object_id is None:
+            object_id = by_name(rp.get("name"), rp.get("platformId"))
+        if object_id is not None:
+            points.setdefault(object_id, []).append(rp)
+    return points
+
+
+def merge_backup_objects(objects: list[dict]) -> list[dict]:
+    """Merge backup objects with the same name (case-insensitive) into one.
+
+    A machine that is part of several backup chains (e.g. a primary job and a
+    backup copy job) is returned once per chain by /api/v1/backupObjects.
+    Services and piggyback hosts are keyed by name, so they are merged:
+
+    - the object with the newest restore point is the base (job, task data, age)
+    - restorePointsCount is the highest of all chains
+    - a failed last run, warnings and malware findings of any chain are kept
+    """
+    groups: dict[str, list[dict]] = {}
+    for obj in objects:
+        if obj.get("name"):
+            groups.setdefault(obj["name"].lower(), []).append(obj)
+
+    merged = []
+    for group in groups.values():
+        if len(group) == 1:
+            merged.append(group[0])
+            continue
+
+        def recency(obj: dict) -> tuple[float, int]:
+            created = _iso_epoch(
+                (obj.get("latestRestorePoint") or {}).get("creationTime")
+            )
+            return (
+                created if created is not None else float("-inf"),
+                obj.get("restorePointsCount") or 0,
+            )
+
+        result = dict(max(group, key=recency))
+        result["restorePointsCount"] = max(
+            obj.get("restorePointsCount") or 0 for obj in group
+        )
+        result["lastRunFailed"] = any(obj.get("lastRunFailed") for obj in group)
+        warnings = [obj["warningInfo"] for obj in group if obj.get("warningInfo")]
+        if warnings:
+            result["warningInfo"] = max(
+                warnings, key=lambda w: ISSUE_SEVERITY.get(w.get("severity"), 0)
+            )
+        if not result.get("taskData"):
+            result["taskData"] = next(
+                (obj["taskData"] for obj in group if obj.get("taskData")), None
+            )
+        worst = _worst_malware_status(
+            [obj.get("worstMalwareStatus") for obj in group]
+            + [
+                (obj.get("latestRestorePoint") or {}).get("malwareStatus")
+                for obj in group
+            ]
+        )
+        if worst is not None:
+            result["worstMalwareStatus"] = worst
+        merged.append(result)
+    return merged
+
+
+def _duration_seconds(start: Any, end: Any) -> int | None:
+    start_epoch, end_epoch = _iso_epoch(start), _iso_epoch(end)
+    if start_epoch is None or end_epoch is None or end_epoch < start_epoch:
+        return None
+    return int(end_epoch - start_epoch)
+
+
+def add_job_session_fallback(api: "VeeamRestAPI", objects: list[dict]) -> None:
+    """Fill in the backup result from the job's session where no task data exists.
+
+    /api/v1/taskSessions has no tasks for agent backups (Windows/Linux). For a
+    job that protects a single object, the job's own last session *is* the
+    object's result, so it is used instead. Jobs with several objects cannot be
+    attributed this way and are left alone.
+    """
+    try:
+        jobs_by_id = {job["id"]: job for job in api.get_job_states() if job.get("id")}
+        backup_info = api.get_backup_info_map()
+    except VeeamAPIError as e:
+        logger.warning("Cannot fetch jobs for the session fallback: %s", e)
+        return
+
+    sessions: dict[str, dict | None] = {}
+    for obj in objects:
+        if obj.get("taskData") or not obj.get("latestRestorePoint"):
+            continue
+        backup = backup_info.get(obj["latestRestorePoint"].get("backupId") or "") or {}
+        job = jobs_by_id.get(backup.get("jobId") or "")
+        if not job or job.get("objectsCount") != 1 or job.get("status") == "Disabled":
+            continue
+        session_id = job.get("sessionId")
+        if not session_id:
+            continue
+        if session_id not in sessions:
+            try:
+                sessions[session_id] = api.get_session(session_id)
+            except VeeamAPIError as e:
+                logger.info("Cannot fetch session of job %s: %s", job.get("name"), e)
+                sessions[session_id] = None
+        session = sessions[session_id]
+        if not session:
+            continue
+
+        result = session.get("result") or {}
+        obj["taskData"] = {
+            "state": session.get("state"),
+            "result": result,
+            "durationSeconds": _duration_seconds(
+                session.get("creationTime"), session.get("endTime")
+            ),
+            "sessionId": session_id,
+            "endTime": session.get("endTime"),
+            "source": "jobSession",
+        }
+        severity = result.get("result")
+        if severity in ISSUE_SEVERITY and not obj.get("warningInfo"):
+            obj["warningInfo"] = {
+                "warningMessage": result.get("message") or "",
+                "warningTitle": job.get("name") or "",
+                "jobName": job.get("name") or "",
+                "severity": severity,
+            }
 
 
 def enrich_backup_objects(
-    api: VeeamRestAPI,
+    api: "VeeamRestAPI",
     objects: list[dict],
     server_name: str,
     tasks: list[dict] | None = None,
@@ -928,39 +1161,32 @@ def enrich_backup_objects(
 ) -> list[dict]:
     """Enrich backup objects with restore points, task data, and calculated fields.
 
-    This function performs bulk data matching for performance optimization:
-    1. Builds lookup dicts from pre-fetched tasks and restore points
-    2. Matches by object name (case-insensitive)
-    3. Keeps only the most recent task/restore point per object
-
-    Performance: Bulk matching is ~100x faster than per-object API calls
-    (3-5 seconds vs 100+ seconds for 500 objects).
+    1. Restore points are attributed to their object via the backup chain
+       (see group_restore_points_by_object()), task sessions by object name.
+    2. Objects without task data (agent backups) get the result of their job's
+       session, if the job protects only this object.
+    3. Objects with the same name (several backup chains) are merged.
 
     Args:
-        api: VeeamRestAPI instance for fallback per-object API calls.
+        api: VeeamRestAPI instance for chain lookups and fallback per-object calls.
         objects: List of backup objects from get_backup_objects_with_job_info().
         server_name: Backup server name to add to each object.
-        tasks: Pre-fetched task sessions (from enrich_task_data).
+        tasks: Pre-fetched task sessions (from get_task_sessions).
         all_restore_points: Pre-fetched restore points (from get_all_restore_points).
                            If None, falls back to slow per-object API calls.
 
     Returns:
-        Enriched backup objects with:
+        Enriched (and merged) backup objects with:
         - backupServer: Server name
         - latestRestorePoint: Most recent restore point with malware status
-        - taskData: Latest task session with duration and progress
+        - worstMalwareStatus: Suspicious/Infected found on an older restore point
+        - taskData: Latest task session (or job session) with duration and progress
         - backupAgeSeconds: Seconds since last backup (from restore point)
         - jobName/jobType/repositoryName: Backup that owns the latest restore point
-
-    Note:
-        Task sessions are only available for VM-based backups (vSphere, Hyper-V).
-        Agent backups (Windows/Linux) do NOT populate task sessions but still
-        have restore points for backup age calculation.
     """
     now = datetime.now(timezone.utc)
 
-    # backupId -> {jobName, jobType, repositoryName}; cached, so no extra API call
-    # when get_backup_objects_with_job_info() already built it.
+    # backupId -> {jobId, jobName, jobType, repositoryName}; cached for the run
     try:
         backup_info = api.get_backup_info_map()
     except VeeamAPIError as e:
@@ -975,20 +1201,16 @@ def enrich_backup_objects(
             task_name = task.get("name", "").lower()
             if task_name:
                 existing = task_by_name.get(task_name)
-                if not existing or task.get("endTime", "") > existing.get("endTime", ""):
+                if not existing or task.get("endTime", "") > existing.get(
+                    "endTime", ""
+                ):
                     task_by_name[task_name] = task
 
-    # Build restore point lookup by object name if bulk data provided
-    # Key: object name (lowercase), Value: latest restore point
-    rp_by_name: dict[str, dict] = {}
-    if all_restore_points:
-        for rp in all_restore_points:
-            rp_name = rp.get("name", "").lower()
-            if rp_name:
-                existing = rp_by_name.get(rp_name)
-                # Keep the latest restore point by creation time
-                if not existing or rp.get("creationTime", "") > existing.get("creationTime", ""):
-                    rp_by_name[rp_name] = rp
+    points_by_object: dict[str, list[dict]] = {}
+    if all_restore_points is not None:
+        points_by_object = group_restore_points_by_object(
+            api, objects, all_restore_points
+        )
 
     for obj in objects:
         obj["backupServer"] = server_name
@@ -1008,23 +1230,23 @@ def enrich_backup_objects(
             }
 
         # Get restore point data - either from bulk lookup or per-object API call
-        latest: dict | None = None
-
+        points: list[dict] = []
         if all_restore_points is not None:
             # Use pre-fetched bulk data (fast path)
-            if obj_name and obj_name in rp_by_name:
-                latest = rp_by_name[obj_name]
+            points = points_by_object.get(object_id or "", [])
         elif object_id:
             # Fallback to per-object API call (slow path)
             try:
-                restore_points = api.get_object_restore_points(object_id)
-                if restore_points:
-                    latest = max(restore_points, key=lambda r: r.get("creationTime", ""))
+                points = api.get_object_restore_points(object_id)
             except VeeamAPIError:
                 pass
 
+        latest = _newest_restore_point(points)
         if latest:
             obj["latestRestorePoint"] = latest
+            worst = _worst_malware_status([rp.get("malwareStatus") for rp in points])
+            if worst is not None:
+                obj["worstMalwareStatus"] = worst
 
             # Resolve the backup (and therefore the job) that created this restore
             # point. Backup objects have no backupId of their own, so the latest
@@ -1039,15 +1261,13 @@ def enrich_backup_objects(
                     obj["repositoryName"] = info["repositoryName"]
 
             # Calculate backup age
-            creation_time = latest.get("creationTime")
-            if creation_time:
-                try:
-                    dt = datetime.fromisoformat(creation_time.replace("Z", "+00:00"))
-                    obj["backupAgeSeconds"] = int((now - dt).total_seconds())
-                except (ValueError, TypeError):
-                    obj["backupAgeSeconds"] = None
+            created = _iso_epoch(latest.get("creationTime"))
+            obj["backupAgeSeconds"] = (
+                int(now.timestamp() - created) if created is not None else None
+            )
 
-    return objects
+    add_job_session_fallback(api, objects)
+    return merge_backup_objects(objects)
 
 
 def output_piggyback_backup_objects(objects: list[dict], redactor: VeeamRedactor | None = None) -> None:
@@ -1386,7 +1606,7 @@ def main() -> int:
         # Backup objects output based on --backup-mode
         if args.backup_mode and enriched_backup_objects is not None:
             # Safeguard: cache files written by older versions may still contain duplicates
-            enriched_backup_objects = deduplicate_backup_objects(enriched_backup_objects)
+            enriched_backup_objects = merge_backup_objects(enriched_backup_objects)
             if args.backup_mode == "piggyback-vms":
                 # Piggyback to monitored VMs
                 output_piggyback_backup_objects(enriched_backup_objects, redactor)

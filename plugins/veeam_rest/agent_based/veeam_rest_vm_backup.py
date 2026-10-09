@@ -20,7 +20,7 @@ from cmk.agent_based.v2 import (
     State,
 )
 
-from cmk_addons.plugins.veeam_rest.lib import parse_json_section, yield_backup_metrics
+from cmk_addons.plugins.veeam_rest.lib import parse_backup_records, yield_backup_metrics
 
 # =============================================================================
 # SECTION PARSING
@@ -31,7 +31,7 @@ Section = dict[str, Any]
 
 agent_section_veeam_rest_vm_backup = AgentSection(
     name="veeam_rest_vm_backup",
-    parse_function=parse_json_section,
+    parse_function=parse_backup_records,
 )
 
 

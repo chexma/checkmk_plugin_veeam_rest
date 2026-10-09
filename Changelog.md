@@ -4,7 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Agent backups (Windows/Linux) now get a backup result: since the API has no task
+  sessions for them, the result, duration and warning/error message of the job's last
+  session are used if the job protects only this computer.
+- Backup services report a Suspicious/Infected malware finding on an older restore point
+  ("Older restore point malware scan"), not only the status of the latest one.
+
 ### Fixed
+- Restore points are attributed to their backup object via the backup chain
+  (`backupId`) instead of by name. This fixes missing restore points for Linux agent
+  backups (restore point named by IP address) and file backup jobs with several shares
+  (restore point names with " Id: <n>" suffix).
+- A machine in several backup chains (e.g. primary and Backup Copy job) is merged
+  instead of keeping only one chain: newest restore point, failed runs, warnings and
+  malware findings of all chains are taken into account.
+- Piggyback backup services lost their data when the same machine was backed up by
+  several Veeam backup servers (two JSON documents in one section). The records are
+  now parsed per line and merged.
 - Pagination skipped items when the Veeam server returned fewer items per page than
   requested (`skip` now advances by the number of items actually received).
 
