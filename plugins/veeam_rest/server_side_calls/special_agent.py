@@ -10,6 +10,7 @@ from collections.abc import Iterator
 
 from cmk.server_side_calls.v1 import (
     HostConfig,
+    Secret,
     SpecialAgentCommand,
     SpecialAgentConfig,
     noop_parser,
@@ -30,7 +31,7 @@ def _agent_arguments(
             - host_config.primary_ip_config.address: IP address
             - host_config.alias: Host alias
     """
-    args: list[str] = []
+    args: list[str | Secret] = []
 
     # Connection settings - always use the Checkmk host's address
     args.extend(["--hostname", host_config.primary_ip_config.address])
@@ -40,8 +41,8 @@ def _agent_arguments(
 
     args.extend(["--username", params["username"]])
 
-    # Password is a Password object, use unsafe() to get plain text
-    args.extend(["--password", params["password"].unsafe()])
+    # Pass only the password store reference, never the plain text password
+    args.extend(["--password-id", params["password"]])
 
     # SSL verification
     if params.get("no_cert_check", False):

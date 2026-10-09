@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Pagination skipped items when the Veeam server returned fewer items per page than
+  requested (`skip` now advances by the number of items actually received).
+
+### Security
+- The password is no longer passed in plain text on the special agent's command line;
+  only a reference to the Checkmk password store is passed (`--password-id`).
+  `--password` remains available for manual debugging.
+
+### Changed
+- The OAuth2 access token is reused across agent runs and renewed with the refresh
+  token instead of logging in with the password on every run. This reduces logins in
+  the Veeam audit log. The token is stored (mode 0600) next to the section cache files.
+  A token rejected mid-run (HTTP 401) is renewed once and the request retried.
+
 ## [0.0.60] - 2026-10-07
 
 ### Changed
