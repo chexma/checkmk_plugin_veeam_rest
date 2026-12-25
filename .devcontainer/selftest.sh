@@ -25,6 +25,10 @@ rc() { "$@" >/dev/null 2>&1 </dev/null; echo $?; }
 
 # Without a container nothing below can work
 "$site" true || exit 1
+if [[ "$(rc "$site" omd status)" != 0 ]]; then
+    echo "The site is not running (yet). See /omd/sites/cmk/var/log/devcontainer-poststart.log in it." >&2
+    exit 1
+fi
 
 # The slow checks don't depend on each other: run them at the same time, their
 # results are evaluated below.

@@ -29,8 +29,10 @@ if [[ -f "$pkg_file" ]]; then
   fi
 fi
 
-# Start the site (restart also covers a half-started site after a container restart)
-timeout 120s omd restart || omd restart
+# Start the site (restart also covers a half-started site after a container restart).
+# The timeout is only for a hanging start: emulated and on a busy host a normal
+# start can take minutes, and the second attempt begins from scratch.
+timeout 600s omd restart || omd restart
 
 cmk-update-license-usage || true
 
