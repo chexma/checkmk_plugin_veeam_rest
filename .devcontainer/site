@@ -99,6 +99,13 @@ configured_version() {
     echo "$variant.$edition"
 }
 
+# Several calls can run at the same time (tests and type check in parallel), and
+# `ln -sfn` is not atomic: touch a link only if it is wrong.
+link() {
+    [[ "$(readlink "$2")" == "$1" ]] || ln -sfn "$1" "$2" 2>/dev/null ||
+        [[ "$(readlink "$2")" == "$1" ]] || die 1 "cannot create the link $2"
+}
+
 sync_src() {
     in_container && die 2 "--sync-src works on the host only"
     local version cache id actual tmp
@@ -136,14 +143,17 @@ for line in sorted({f\"{d.name}=={d.version}\" for d in distributions() if d.nam
             if [[ -d cmk ]]; then tar --exclude=__pycache__ -cf - cmk; else tar -cf - -T /dev/null; fi' \
             "$SITE_ROOT" | tar -xf - -C "$tmp/site-packages"
         chmod 755 "$tmp"
-        mv "$tmp" "$cache"
-        trap - EXIT
+        # Unless a parallel call was faster
+        if [[ ! -d "$cache" ]]; then
+            mv "$tmp" "$cache"
+            trap - EXIT
+        fi
     fi
     # The site imports the workspace as cmk_addons.plugins and (lib/) cmk
     mkdir -p "$root/.checkmk/ns/cmk_addons"
-    ln -sfn "$cache" "$root/.checkmk/src"
-    ln -sfn ../../../plugins "$root/.checkmk/ns/cmk_addons/plugins"
-    ln -sfn ../../lib "$root/.checkmk/ns/cmk"
+    link "$cache" "$root/.checkmk/src"
+    link ../../../plugins "$root/.checkmk/ns/cmk_addons/plugins"
+    link ../../lib "$root/.checkmk/ns/cmk"
     echo "$cache"
 }
 
