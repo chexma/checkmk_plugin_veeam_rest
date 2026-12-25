@@ -65,4 +65,8 @@ RUN /omd/sites/cmk/bin/python3 -m venv /omd/sites/cmk/.local/share/devtools \
 # pytest on Checkmk versions that don't ship it.
 ENV PATH=/omd/sites/cmk/.local/bin:/omd/sites/cmk/local/lib/python3/bin:${PATH}
 
+# The base image allows 'omd status' 5 s; under emulation it takes slightly
+# longer, so Docker reports a running site as unhealthy.
+HEALTHCHECK --interval=60s --timeout=60s CMD omd status || exit 1
+
 ENTRYPOINT ["/bin/bash"]
