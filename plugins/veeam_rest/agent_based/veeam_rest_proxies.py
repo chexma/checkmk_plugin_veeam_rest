@@ -32,7 +32,7 @@ def parse_veeam_rest_proxies(string_table) -> Section | None:
     data = parse_json_section(string_table)
     if not data or not isinstance(data, list):
         return None
-    return {p.get("name"): p for p in data if p.get("name")} or None
+    return {p["name"]: p for p in data if p.get("name")} or None
 
 
 agent_section_veeam_rest_proxies = AgentSection(

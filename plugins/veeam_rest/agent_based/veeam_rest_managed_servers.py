@@ -32,7 +32,7 @@ def parse_veeam_rest_managed_servers(string_table) -> Section | None:
     data = parse_json_section(string_table)
     if not data or not isinstance(data, list):
         return None
-    return {s.get("name"): s for s in data if s.get("name")} or None
+    return {s["name"]: s for s in data if s.get("name")} or None
 
 
 agent_section_veeam_rest_managed_servers = AgentSection(

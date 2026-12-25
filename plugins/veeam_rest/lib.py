@@ -198,7 +198,11 @@ def merge_backup_records(records: list[dict[str, Any]]) -> dict[str, Any] | None
         (r.get("latestRestorePoint") or {}).get("malwareStatus") for r in records
     ]
     worst = max(
-        (s for s in statuses if _MALWARE_SEVERITY.get(s, 0) >= _MALWARE_SEVERITY["Suspicious"]),
+        (
+            s
+            for s in statuses
+            if s and _MALWARE_SEVERITY.get(s, 0) >= _MALWARE_SEVERITY["Suspicious"]
+        ),
         key=lambda s: _MALWARE_SEVERITY[s],
         default=None,
     )

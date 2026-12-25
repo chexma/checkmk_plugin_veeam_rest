@@ -32,7 +32,7 @@ def parse_veeam_rest_scaleout_repositories(string_table) -> Section | None:
     data = parse_json_section(string_table)
     if not data or not isinstance(data, list):
         return None
-    return {r.get("name"): r for r in data if r.get("name")} or None
+    return {r["name"]: r for r in data if r.get("name")} or None
 
 
 agent_section_veeam_rest_scaleout_repositories = AgentSection(

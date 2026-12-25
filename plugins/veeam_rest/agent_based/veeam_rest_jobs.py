@@ -106,7 +106,7 @@ JOB_TYPE_CATEGORY = {
 
 def _get_job_category(job: dict[str, Any]) -> str:
     """Determine the job category for service naming."""
-    job_type = job.get("type", "Unknown")
+    job_type: str = job.get("type", "Unknown")
     return JOB_TYPE_CATEGORY.get(job_type, job_type)
 
 

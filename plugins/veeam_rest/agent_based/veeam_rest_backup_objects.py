@@ -34,7 +34,7 @@ def parse_veeam_rest_backup_objects(string_table: StringTable) -> Section | None
     data = parse_json_section(string_table)
     if not data or not isinstance(data, list):
         return None
-    return {obj.get("name"): obj for obj in data if obj.get("name")} or None
+    return {obj["name"]: obj for obj in data if obj.get("name")} or None
 
 
 agent_section_veeam_rest_backup_objects = AgentSection(

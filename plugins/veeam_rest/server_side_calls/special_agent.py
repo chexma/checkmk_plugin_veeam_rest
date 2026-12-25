@@ -6,7 +6,8 @@ This module maps WATO ruleset parameters to command line arguments
 for the special agent executable.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from typing import Any
 
 from cmk.server_side_calls.v1 import (
     HostConfig,
@@ -18,7 +19,7 @@ from cmk.server_side_calls.v1 import (
 
 
 def _agent_arguments(
-    params: dict,
+    params: Mapping[str, Any],
     host_config: HostConfig,
 ) -> Iterator[SpecialAgentCommand]:
     """

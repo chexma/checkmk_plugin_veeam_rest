@@ -113,7 +113,7 @@ def _get_repo_category(repo: dict[str, Any]) -> str:
         return "SOBR Extent"
 
     # Get type from mapping or use raw type
-    repo_type = repo.get("type", "Unknown")
+    repo_type: str = repo.get("type", "Unknown")
     return REPO_TYPE_CATEGORY.get(repo_type, repo_type)
 
 
