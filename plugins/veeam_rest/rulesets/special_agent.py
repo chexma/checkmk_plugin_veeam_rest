@@ -5,7 +5,7 @@ WATO ruleset for the Veeam REST API special agent.
 This defines the configuration form in Setup > Agents > Other integrations.
 """
 
-from cmk.rulesets.v1 import Help, Title
+from cmk.rulesets.v1 import Help, Label, Title
 from cmk.rulesets.v1.form_specs import (
     BooleanChoice,
     DefaultValue,
@@ -64,7 +64,7 @@ def _parameter_form() -> Dictionary:
                 required=False,
                 parameter_form=BooleanChoice(
                     title=Title("Disable SSL Certificate Verification"),
-                    label=Title("Do not verify SSL certificate"),
+                    label=Label("Do not verify SSL certificate"),
                     help_text=Help(
                         "Use this for self-signed certificates. "
                         "Not recommended for production environments."
@@ -198,7 +198,7 @@ def _parameter_form() -> Dictionary:
                 required=False,
                 parameter_form=BooleanChoice(
                     title=Title("Disable Caching"),
-                    label=Title("Disable all section caching"),
+                    label=Label("Disable all section caching"),
                     help_text=Help(
                         "By default, sections are cached to reduce API load. "
                         "Enable this to always fetch fresh data."
