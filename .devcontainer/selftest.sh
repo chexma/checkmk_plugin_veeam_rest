@@ -63,6 +63,9 @@ check "unknown version: no sources linked" "3 no" \
 
 echo "# Container"
 check "GUI answers" 200 "$(curl -sL -o /dev/null -w '%{http_code}' "$("$site" --url)")"
+# shellcheck disable=SC2016
+check "automation helper answers" 200 "$("$site" bash -c 'curl -s -o /dev/null -w "%{http_code}" -m 20 \
+    --unix-socket "$OMD_ROOT/tmp/run/automation-helper.sock" http://localhost/health')"
 check "reachable by name in the network checkmk-dev" 200 \
     "$(cat "$tmp/network")"
 if [[ "$("$site" omd config show CORE)" == cmc ]]; then

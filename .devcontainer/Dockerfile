@@ -19,6 +19,16 @@ RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
     ca-certificates \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# The automation helper (activation, GUI, cmk-validate-plugins) runs in uvicorn,
+# which kills a worker that does not answer within 5 seconds. Emulated on a busy
+# host a worker needs longer just to start: it is killed and restarted forever
+# ("Child process [...] died" in ~/var/log/automation-helper/error.log). The limit
+# is not configurable in Checkmk, so raise uvicorn's default. No-op for versions
+# without it.
+RUN find /omd/versions/*/lib/python3*/site-packages/uvicorn -maxdepth 1 \
+      \( -name main.py -o -name config.py \) -exec \
+      sed -i -E 's/(timeout_worker_healthcheck: int = )5,/\1120,/' {} + || true
+
 ENV DEVCONTAINER=true
 ENV EDITOR=vim
 ENV VISUAL=vim
