@@ -1,0 +1,12 @@
+# Packages for .devcontainer/test-fast.sh on the host. No versions here: the
+# versions of the site apply (.checkmk/src/constraints.txt). Add what your
+# plugin or the Checkmk modules it uses import.
+pytest
+pytest-xdist
+pytest-cov
+requests-mock
+requests
+pydantic
+marshmallow
+cryptography
+python-dateutil
