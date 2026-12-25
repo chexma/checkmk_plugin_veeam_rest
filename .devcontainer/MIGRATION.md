@@ -3,8 +3,8 @@
 Instructions for Claude Code. They cover plugin folders from older
 devcontainer setups (e.g. derived from `Yogibaer75/checkmk_template`): with
 or without a git repo, Claude Code installed via npm, Claude config inside
-the workspace. Claude normally runs **inside the plugin's old devcontainer**;
-step 1.0 covers a stopped or deleted container (Claude on the host).
+the workspace. Claude can run on the host (preferred) or, for phase 1, inside
+the plugin's old devcontainer. Phase 2 runs on the host.
 
 The migration has two phases with a container rebuild in between:
 
@@ -12,8 +12,8 @@ The migration has two phases with a container rebuild in between:
   folder on the template's git history, take over template files, merge the
   rest, commit. Nothing inside `.claude/` is deleted in this phase: in old
   setups the running Claude session keeps its config there.
-- The user rebuilds the container (VS Code, or the Dev Containers CLI, see phase 2).
-- **Phase 2** (new container): restore memory and test hosts, verify, clean up.
+- The container is rebuilt (Dev Containers CLI, see phase 2).
+- **Phase 2** (host, with the new container): restore memory and test hosts, verify, clean up.
 
 Start prompts for the user:
 
@@ -44,7 +44,7 @@ General rules for both phases:
 
 ---
 
-## Phase 1: in the old container (or on the host)
+## Phase 1: on the host or in the old container
 
 ### 1.0 Where am I?
 
@@ -56,7 +56,7 @@ container:
 docker ps -a --filter "label=devcontainer.local_folder=$PWD" --format '{{.Names}} {{.Status}}'
 ```
 
-- **stopped**: `docker start <name>`; run the site exports of 1.2 with
+- **running or stopped** (then `docker start <name>`): run the site exports of 1.2 with
   `docker exec -u cmk <name> bash -lc '...'` (REST API via `curl` inside).
 - **none** (deleted): continue on the host. 1.2.3 (manifest from the site)
   and 1.2.4 (hosts, rules) are impossible; note in `site.md` that the site
@@ -287,34 +287,35 @@ After the user's OK:
 git commit -m "Migrate to checkmk-plugin-template"
 ```
 
-Tell the user: end this session, then rebuild the container ("Dev
-Containers: Rebuild Container" in VS Code, or see phase 2 for the CLI) and
-start phase 2 in the new container. The fixed host port of the old setup is
-gone: the GUI is on the port VS Code forwards for 5000 (Ports view).
+Tell the user that phase 2 rebuilds the container (this deletes the old site)
+and runs on the host: if this session runs in the old container, they end it and
+start `claude` in the plugin folder on the host. The fixed host port of the old
+setup is gone: `.devcontainer/site --url` prints the address of the GUI.
 
 ---
 
-## Phase 2: in the new container
+## Phase 2: on the host, with the new container
 
-On the first `claude` start: log in if asked (shared volume
-`checkmk-claude-config`) and **accept the trust dialog** for the workspace;
-until then the project's permissions and the format hook are ignored.
+On the first `claude` start in the folder the user must **accept the trust
+dialog**; until then the project's permissions and the format hook are ignored.
 
-Without VS Code (e.g. Claude on the host), the Dev Containers CLI builds and
-starts the container exactly like VS Code (lifecycle scripts, mounts, label
-for "Reopen in Container"); run commands with `docker exec`:
+Rebuild the container after the user's OK, then check the setup. Site commands
+run through `.devcontainer/site`, also those in the steps below (`cmk`, `mkp`, the
+scripts in `.devcontainer/`):
 
 ```bash
-npx -y @devcontainers/cli@latest up --workspace-folder .
-docker exec -u cmk -w /workspaces/<folder> <container> bash -lc '<command>'
+npx -y @devcontainers/cli@latest up --workspace-folder . --remove-existing-container
+.devcontainer/selftest.sh
+.devcontainer/site <command>
 ```
 
 1. **`CLAUDE.local.md`** must exist in the repo root and be ignored by git
    (`git check-ignore CLAUDE.local.md`); remind the user that it is not
    backed up by git.
 2. **Memory**: skip if `temp/claude-migration/memory/` does not exist. The
-   slug is the same if the folder name did not change. Copy
-   `temp/claude-migration/memory/*` into `$CLAUDE_CONFIG_DIR/projects/<slug>/memory/`
+   slug is another one on the host: the full path of the plugin folder with every
+   character except letters and digits replaced by `-` (compare `ls ~/.claude/projects`).
+   Copy `temp/claude-migration/memory/*` into `~/.claude/projects/<slug>/memory/`
    without overwriting existing files; if both have a `MEMORY.md`, merge the
    index lines.
 3. **Test setup**: recreate hosts with canned agent output via

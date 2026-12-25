@@ -13,12 +13,21 @@ RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
     man-db \
     unzip \
     gnupg2 \
-    gh \
     jq \
     vim \
     curl \
     ca-certificates \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# The automation helper (activation, GUI, cmk-validate-plugins) runs in uvicorn,
+# which kills a worker that does not answer within 5 seconds. Emulated on a busy
+# host a worker needs longer just to start: it is killed and restarted forever
+# ("Child process [...] died" in ~/var/log/automation-helper/error.log). The limit
+# is not configurable in Checkmk, so raise uvicorn's default. No-op for versions
+# without it.
+RUN find /omd/versions/*/lib/python3*/site-packages/uvicorn -maxdepth 1 \
+      \( -name main.py -o -name config.py \) -exec \
+      sed -i -E 's/(timeout_worker_healthcheck: int = )5,/\1120,/' {} + || true
 
 ENV DEVCONTAINER=true
 ENV EDITOR=vim
@@ -50,20 +59,8 @@ RUN /omd/sites/cmk/bin/python3 -m venv /omd/sites/cmk/.local/share/devtools \
       ln -s /omd/sites/cmk/.local/share/devtools/bin/$tool /omd/sites/cmk/.local/bin/$tool; \
     done
 
-# Claude Code via the native installer, as cmk: it installs into $HOME
-# (~/.local/bin/claude -> ~/.local/share/claude/versions/<version>), so
-# `claude update` and auto-updates work without root.
-# HOME is set explicitly because Docker does not set it when switching USER.
-# CLAUDE_CODE_VERSION=latest is resolved at build time and the layer is cached;
-# a stale version is not a problem, Claude Code updates itself afterwards.
-ARG CLAUDE_CODE_VERSION=latest
-RUN curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
- && HOME=/omd/sites/cmk bash /tmp/claude-install.sh "${CLAUDE_CODE_VERSION}" \
- && rm -f /tmp/claude-install.sh \
- && mkdir -p /omd/sites/cmk/.claude
-
-# devcontainer.json builds its PATH from ${containerEnv:PATH}, so this is what
-# makes `claude` resolvable in the VS Code remote environment.
+# devcontainer.json builds its PATH from ${containerEnv:PATH}, so this applies
+# to the VS Code remote environment as well.
 # local/lib/python3/bin holds console scripts installed into the site, e.g.
 # pytest on Checkmk versions that don't ship it.
 ENV PATH=/omd/sites/cmk/.local/bin:/omd/sites/cmk/local/lib/python3/bin:${PATH}

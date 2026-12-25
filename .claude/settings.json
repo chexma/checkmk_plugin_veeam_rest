@@ -8,26 +8,39 @@
     }
   },
   "enabledPlugins": {
-    "checkmk-plugin-dev@chexma-checkmk": true
+    "checkmk-plugin-dev@chexma-checkmk": true,
+    "pyright-lsp@claude-plugins-official": true
   },
   "permissions": {
     "allow": [
-      "Bash(pytest *)",
-      "Bash(black *)",
-      "Bash(isort *)",
-      "Bash(flake8 *)",
-      "Bash(cmk-validate-plugins *)",
-      "Bash(cmk -v *)",
-      "Bash(cmk -vI *)",
-      "Bash(cmk -d *)",
-      "Bash(.devcontainer/ci.sh *)",
-      "Bash(bash .devcontainer/ci.sh *)",
-      "Bash(.devcontainer/test-host.sh *)",
-      "Bash(bash .devcontainer/test-host.sh *)"
+      "Bash(.devcontainer/test-fast.sh)",
+      "Bash(.devcontainer/test-fast.sh *)",
+      "Bash(.devcontainer/selftest.sh)",
+      "Bash(.devcontainer/selftest.sh *)",
+      "Bash(.devcontainer/site --url)",
+      "Bash(.devcontainer/site --sync-src)",
+      "Bash(.devcontainer/site pytest)",
+      "Bash(.devcontainer/site pytest *)",
+      "Bash(.devcontainer/site flake8)",
+      "Bash(.devcontainer/site flake8 *)",
+      "Bash(.devcontainer/site cmk-validate-plugins)",
+      "Bash(.devcontainer/site cmk-validate-plugins *)",
+      "Bash(.devcontainer/site .devcontainer/ci.sh)",
+      "Bash(.devcontainer/site .devcontainer/ci.sh *)",
+      "Bash(.devcontainer/site .devcontainer/test-host.sh *)",
+      "Bash(.devcontainer/site cmk -v *)",
+      "Bash(.devcontainer/site cmk -vI *)",
+      "Bash(.devcontainer/site cmk -d *)",
+      "Bash(.devcontainer/site mkp list)",
+      "Bash(.devcontainer/site omd status)"
     ],
     "deny": [
       "Bash(mkp release *)",
-      "Bash(mkp disable *)"
+      "Bash(*.devcontainer/site mkp release *)",
+      "Bash(docker exec * mkp release *)",
+      "Bash(mkp disable *)",
+      "Bash(*.devcontainer/site mkp disable *)",
+      "Bash(docker exec * mkp disable *)"
     ]
   },
   "hooks": {

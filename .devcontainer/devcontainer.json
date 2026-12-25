@@ -8,8 +8,7 @@
             //   2.4: raw | enterprise | cloud
             //   2.5: community | pro | ultimate | ultimatemt (cloud -> ultimate)
             "EDITION": "ultimate",
-            "VARIANT": "2.5.0p15",
-            "CLAUDE_CODE_VERSION": "latest"
+            "VARIANT": "2.5.0p15"
         },
         // Checkmk images exist for amd64 only; on Apple Silicon they run
         // emulated (enable Rosetta in Docker Desktop for speed).
@@ -18,8 +17,9 @@
     "init": true,
 
     // Runs on the host before the container is created: bind mounts fail if
-    // their source directory is missing.
-    "initializeCommand": "mkdir -p plugins lib bin agents plugins_legacy nagios_plugins temp tests",
+    // their source directory is missing. The network is shared by all plugin
+    // containers and their test systems, see runArgs.
+    "initializeCommand": "mkdir -p plugins lib bin agents plugins_legacy nagios_plugins temp tests; docker network inspect checkmk-dev >/dev/null 2>&1 || docker network create checkmk-dev",
 
     "customizations": {
         "vscode": {
@@ -27,8 +27,7 @@
                 "ms-python.python",
                 "ms-python.flake8",
                 "ms-python.isort",
-                "ms-python.black-formatter",
-                "anthropic.claude-code"
+                "ms-python.black-formatter"
             ],
             "settings": {
                 "terminal.integrated.defaultProfile.linux": "bash",
@@ -55,10 +54,7 @@
         { "source": "${localWorkspaceFolder}/agents", "target": "/opt/omd/sites/cmk/local/share/check_mk/agents", "type": "bind" },
         // Bind mounts, not symlinks: since 2.5 every config generation copies
         // ~/local into a snapshot and fails on symlinks to directories outside it.
-        { "source": "${localWorkspaceFolder}/nagios_plugins", "target": "/opt/omd/sites/cmk/local/lib/nagios/plugins", "type": "bind" },
-        // Claude Code config, login and memory: one named volume shared by all
-        // plugin projects (log in once, survives rebuilds, never in the repo).
-        { "source": "checkmk-claude-config", "target": "/opt/omd/sites/cmk/.claude", "type": "volume" }
+        { "source": "${localWorkspaceFolder}/nagios_plugins", "target": "/opt/omd/sites/cmk/local/lib/nagios/plugins", "type": "bind" }
     ],
 
     "postCreateCommand": "bash .devcontainer/post-create.sh",
@@ -67,19 +63,25 @@
     "remoteUser": "cmk",
     "userEnvProbe": "loginShell",
 
-    // Checkmk GUI: VS Code forwards it to a free local port (see the Ports
-    // view), so several plugin containers can run side by side.
-    "forwardPorts": [5000],
+    "runArgs": [
+        "--platform=linux/amd64",
+        // Containers in this network reach each other by name: the site reaches
+        // test systems started with `docker run --network checkmk-dev --name ...`,
+        // they reach the site under the name of the workspace folder.
+        "--network=checkmk-dev",
+        "--network-alias=${localWorkspaceFolderBasename}",
+        // Checkmk GUI on a free local port, so several plugin containers can run
+        // side by side. `.devcontainer/site --url` prints the address.
+        "--publish=127.0.0.1::5000"
+    ],
+    // Published above, no need for VS Code to forward it as well
     "portsAttributes": {
-        "5000": { "label": "Checkmk GUI (/cmk/, cmkadmin/cmkadmin)", "onAutoForward": "notify" }
+        "5000": { "label": "Checkmk GUI", "onAutoForward": "ignore" }
     },
-
-    "runArgs": ["--platform=linux/amd64"],
 
     // containerEnv (not remoteEnv) so it also applies to `docker exec` shells
     // and lifecycle scripts.
     "containerEnv": {
-        "CLAUDE_CONFIG_DIR": "/opt/omd/sites/cmk/.claude",
         "WORKSPACE": "${containerWorkspaceFolder}"
     },
     "remoteEnv": {

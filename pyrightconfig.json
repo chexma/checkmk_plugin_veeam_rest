@@ -1,0 +1,6 @@
+{
+    "include": ["plugins"],
+    "extraPaths": [".checkmk/ns", ".checkmk/src/lib", ".checkmk/src/site-packages"],
+    "typeCheckingMode": "standard",
+    "reportMissingModuleSource": false
+}

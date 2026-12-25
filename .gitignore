@@ -1,6 +1,4 @@
-# Claude Code: only shared project settings are tracked. Login, history and
-# memory live in the "checkmk-claude-config" Docker volume, not here; the
-# patterns below are a safety net in case something lands here anyway.
+# Claude Code: only shared project settings are tracked
 /.claude/*
 !/.claude/settings.json
 !/.claude/hooks/
@@ -9,6 +7,9 @@ CLAUDE.local.md
 
 # Scratch space (test data, agent output; not linked into the site)
 /temp/
+
+# Links to the Checkmk sources (.devcontainer/site --sync-src)
+/.checkmk/
 
 # mkp keeps enabled packages in local/share/check_mk, i.e. plugins_legacy/
 /plugins_legacy/enabled_packages/

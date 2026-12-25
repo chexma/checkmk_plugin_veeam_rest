@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Run a command in the Checkmk site of this plugin's devcontainer, from the host:
+#
+#   .devcontainer/site <command> [args...]   # as site user, in the same directory
+#   .devcontainer/site --url                 # address of the Checkmk GUI
+#   .devcontainer/site --sync-src            # Checkmk sources for host tools, see below
+#
+# Arguments, stdin and the exit code are passed through. Inside the container
+# (and in CI) the command runs directly, so scripts work in both places.
+# Exit code 3: no running container, 4: refused command.
+#
+# --sync-src copies the Python sources of the site's Checkmk version once to
+# ~/.cache/checkmk-src/<version>/ and links them into the workspace (.checkmk/,
+# not tracked): for reading, type checking and test-fast.sh on the host. If
+# they are cached already, no container is needed.
+#
+# Must run with bash 3.2 (macOS).
+set -euo pipefail
+
+SITE_ROOT=/omd/sites/cmk
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+
+die() {
+    local code=$1
+    shift
+    printf 'site: %s\n' "$@" >&2
+    exit "$code"
+}
+
+usage() {
+    sed -n '4,6p' "${BASH_SOURCE[0]}" | sed 's/^#   /usage: /' >&2
+    exit 2
+}
+
+in_container() { [[ -d "$SITE_ROOT" ]]; }
+
+# Both delete the bind-mounted source files, i.e. the workspace.
+refuse_destructive() {
+    if [[ " $* " =~ (^|[^[:alnum:]_-])mkp[[:space:]]+(release|disable)([^[:alnum:]_-]|$) ]]; then
+        die 4 "refused: 'mkp ${BASH_REMATCH[2]}' deletes the source files in the workspace"
+    fi
+}
+
+container_id() {
+    # The label holds the path as VS Code or the CLI was given it
+    local id path
+    for path in "$root" "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -L)"; do
+        id=$(docker ps -q --filter "label=devcontainer.local_folder=$path" | head -1)
+        if [[ -n "$id" ]]; then
+            echo "$id"
+            return
+        fi
+    done
+    die 3 "no running devcontainer for $root" \
+        "start it: npx -y @devcontainers/cli@latest up --workspace-folder '$root'"
+}
+
+run_in_site() {
+    refuse_destructive "$@"
+    if in_container; then
+        if [[ -z "${OMD_ROOT:-}" || "$PATH" != *"$SITE_ROOT/bin"* ]]; then
+            set +u
+            # shellcheck disable=SC1091
+            source "$SITE_ROOT/.profile"
+            set -u
+        fi
+        exec "$@"
+    fi
+    local id sub="" here tty=()
+    id=$(container_id)
+    here=$(pwd -P)
+    if [[ "$here" == "$root"/* ]]; then sub=${here#"$root"/}; fi
+    if [[ -t 0 && -t 1 ]]; then tty=(-t); fi
+    # shellcheck disable=SC2016
+    exec docker exec -i ${tty[@]+"${tty[@]}"} -u cmk "$id" \
+        bash -lc 'cd "$WORKSPACE/$1" && shift && exec "$@"' bash "$sub" "$@"
+}
+
+print_url() {
+    in_container && die 2 "--url works on the host only"
+    local id address
+    id=$(container_id)
+    address=$(docker port "$id" 5000/tcp 2>/dev/null | head -1) || true
+    [[ -n "$address" ]] || die 1 "the container publishes no GUI port, rebuild it"
+    echo "http://$address/cmk/"
+}
+
+# Version as in `omd version -b`, from the build args in devcontainer.json
+configured_version() {
+    local config="$root/.devcontainer/devcontainer.json" edition variant
+    edition=$(sed -nE 's/^[[:space:]]*"EDITION":[[:space:]]*"([^"]+)".*/\1/p' "$config" | head -1)
+    variant=$(sed -nE 's/^[[:space:]]*"VARIANT":[[:space:]]*"([^"]+)".*/\1/p' "$config" | head -1)
+    case "$edition" in
+        raw) edition=cre ;;
+        enterprise) edition=cee ;;
+        cloud) edition=cce ;;
+    esac
+    [[ -n "$edition" && -n "$variant" ]] || die 1 "no EDITION/VARIANT in $config"
+    echo "$variant.$edition"
+}
+
+# Several calls can run at the same time (tests and type check in parallel), and
+# `ln -sfn` is not atomic: touch a link only if it is wrong.
+link() {
+    [[ "$(readlink "$2")" == "$1" ]] || ln -sfn "$1" "$2" 2>/dev/null ||
+        [[ "$(readlink "$2")" == "$1" ]] || die 1 "cannot create the link $2"
+}
+
+sync_src() {
+    in_container && die 2 "--sync-src works on the host only"
+    local version cache id actual tmp
+    version=$(configured_version)
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/checkmk-src/$version"
+    if [[ ! -d "$cache" ]]; then
+        id=$(container_id)
+        actual=$(docker exec -u cmk "$id" readlink "$SITE_ROOT/version")
+        actual=${actual##*/}
+        [[ "$actual" == "$version" ]] ||
+            die 1 "devcontainer.json says $version, the container runs $actual: rebuild it"
+        echo "Copying the Checkmk $version sources to $cache" >&2
+        mkdir -p "${cache%/*}"
+        # Move into place only when complete
+        tmp=$(mktemp -d "$cache.XXXXXX")
+        # shellcheck disable=SC2064
+        trap "rm -r '$tmp'" EXIT
+        mkdir "$tmp/lib" "$tmp/site-packages"
+        # shellcheck disable=SC2016
+        docker exec -u cmk "$id" bash -lc 'python3 -c "
+import sys
+from importlib.metadata import distributions
+print(\"%d.%d\" % sys.version_info[:2])
+for line in sorted({f\"{d.name}=={d.version}\" for d in distributions() if d.name}):
+    print(line)"' >"$tmp/versions"
+        sed -n 1p "$tmp/versions" >"$tmp/python-version"
+        # Versions of the site's packages. Local ones ("+...") are not on PyPI.
+        sed 1d "$tmp/versions" | grep -v '+' >"$tmp/constraints.txt"
+        rm "$tmp/versions"
+        docker exec -u cmk "$id" tar -C "$SITE_ROOT/lib/python3" --exclude=__pycache__ -cf - cmk |
+            tar -xf - -C "$tmp/lib"
+        # 2.5: the plugin APIs are a separate part of the namespace package cmk
+        # shellcheck disable=SC2016
+        docker exec -u cmk "$id" bash -c 'cd "$0"/lib/python3.*/site-packages &&
+            if [[ -d cmk ]]; then tar --exclude=__pycache__ -cf - cmk; else tar -cf - -T /dev/null; fi' \
+            "$SITE_ROOT" | tar -xf - -C "$tmp/site-packages"
+        chmod 755 "$tmp"
+        # Unless a parallel call was faster
+        if [[ ! -d "$cache" ]]; then
+            mv "$tmp" "$cache"
+            trap - EXIT
+        fi
+    fi
+    # The site imports the workspace as cmk_addons.plugins and (lib/) cmk
+    mkdir -p "$root/.checkmk/ns/cmk_addons"
+    link "$cache" "$root/.checkmk/src"
+    link ../../../plugins "$root/.checkmk/ns/cmk_addons/plugins"
+    link ../../lib "$root/.checkmk/ns/cmk"
+    echo "$cache"
+}
+
+case "${1:-}" in
+    "" | -h | --help) usage ;;
+    --url) print_url ;;
+    --sync-src) sync_src ;;
+    --*) usage ;;
+    *) run_in_site "$@" ;;
+esac
