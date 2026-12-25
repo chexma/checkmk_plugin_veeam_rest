@@ -76,5 +76,6 @@ Next:
   1. Set EDITION and VARIANT in .devcontainer/devcontainer.json
   2. Describe the plugin in CLAUDE.local.md (private, not committed)
   3. Commit: git add -A && git commit -m "Initialize plugin $name"
-  4. VS Code: "Dev Containers: Reopen in Container"
+  4. Start the container: npx -y @devcontainers/cli@latest up --workspace-folder .
+  5. Check the setup: .devcontainer/selftest.sh
 EOF
