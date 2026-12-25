@@ -35,7 +35,14 @@ Dev Containers CLI), [uv](https://docs.astral.sh/uv/), jq and Claude Code with t
 ```bash
 claude plugin marketplace add chexma/claude_code_checkmk_plugin_skill
 claude plugin install checkmk-plugin-dev@chexma-checkmk
+# Type errors right after each edit (enabled in .claude/settings.json)
+claude plugin install pyright-lsp@claude-plugins-official
+npm install -g pyright
 ```
+
+`.claude/settings.json` allows routine commands without prompts (`test-fast.sh`, and
+through `.devcontainer/site`: pytest, `ci.sh`, `test-host.sh`, `cmk -v`, ...). Everything
+else, e.g. `docker run`, follows your own permission settings.
 
 ## Start a new plugin
 
