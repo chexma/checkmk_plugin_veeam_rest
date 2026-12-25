@@ -265,7 +265,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 - **Piggyback Hostname**: Removed automatic lowercase conversion
   - Hostnames now keep original case, only spaces are replaced with underscores
-  - Example: `KGM-SEAL-01` instead of `kgm-seal-01`
+  - Example: `SERVER-01` instead of `server-01`
 
 ## [0.0.46] - 2026-01-21
 
