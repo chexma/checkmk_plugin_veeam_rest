@@ -55,9 +55,15 @@ All notable changes to this project will be documented in this file.
   requested (`skip` now advances by the number of items actually received).
 
 ### Security
+- The special agent's cache files are JSON instead of pickle, which can execute code when
+  it is loaded. Outside of a Checkmk site, they are in `~/.cache` instead of `/tmp`.
 - The password is no longer passed in plain text on the special agent's command line;
   only a reference to the Checkmk password store is passed (`--password-id`).
   `--password` remains available for manual debugging.
+
+### Removed
+- PowerShell agent plugin and its Agent Bakery rule. Neither was part of the MKP; the
+  special agent covers all sections.
 
 ### Changed
 - The OAuth2 access token is reused across agent runs and renewed with the refresh
