@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- New service "Veeam SOBR Tier <name> <tier>" with the combined capacity, used and free
+  space of all extents of a scale-out repository tier, GitHub issue #7. It uses the rule
+  "Veeam Repositories", with the default levels 80%/90%. Run a service discovery to get
+  the new services.
 - REST API versions 1.3-rev2 (Veeam 13.1) and 1.3-rev3 (Veeam 13.2), GitHub issue #5.
   The agent uses the newest version the server accepts; the new option "REST API
   Version" in the special agent rule overrides it. With 1.3-rev1, jobs and backup
@@ -27,6 +31,9 @@ All notable changes to this project will be documented in this file.
   `veeam_rest_repository_used_percent`. With levels configured (the default) it was
   named `repository_used_percent`, so the perfometer was missing. The history of this
   metric starts anew.
+- **Veeam Repository**: object storage without a capacity limit now shows its used space
+  instead of "Used: 0%, Capacity: -1.07 GB", and no longer goes CRIT if levels for the
+  minimum free space are configured.
 - **Veeam SOBR**: enabled capacity and archive tiers are now shown in the details.
 - Restore points are attributed to their backup object via the backup chain
   (`backupId`) instead of by name. This fixes missing restore points for Linux agent

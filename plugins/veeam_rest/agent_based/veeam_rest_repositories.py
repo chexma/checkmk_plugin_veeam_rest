@@ -29,6 +29,8 @@ from cmk_addons.plugins.veeam_rest.lib import parse_json_section
 
 Section = dict[str, dict[str, Any]]  # "Category - Name" -> repository data
 
+GIB = 1024**3
+
 
 def _get_repo_item(repo: dict[str, Any]) -> str | None:
     """Get the service item name for a repository."""
@@ -142,53 +144,30 @@ def discover_veeam_rest_repositories(section: Section) -> DiscoveryResult:
 # =============================================================================
 
 
-def check_veeam_rest_repositories(
-    item: str,
+def _check_space(
+    capacity_gb: float,
+    free_gb: float,
+    used_space_gb: float,
     params: Mapping[str, Any],
-    section: Section,
 ) -> CheckResult:
-    """Check a single backup repository."""
-    if not section:
-        yield Result(state=State.UNKNOWN, summary="No data received from agent")
+    """Check used and free space of a repository or a scale-out repository tier."""
+    if capacity_gb <= 0:
+        # Object storage without a limit reports -1 as capacity and free space
+        used_bytes = used_space_gb * GIB
+        yield Result(
+            state=State.OK,
+            summary=f"Used: {render.disksize(used_bytes)}, no capacity reported",
+        )
+        yield Metric("veeam_rest_repository_used", used_bytes)
         return
 
-    # O(1) lookup by "Category - Name"
-    repo = section.get(item)
-    if repo is None:
-        yield Result(state=State.UNKNOWN, summary="Repository not found")
-        return
-
-    # Extract repository properties
-    repo_type = repo.get("type", "Unknown")
-    capacity_gb = repo.get("capacityGB", 0)
-    free_gb = repo.get("freeGB", 0)
     # Note: usedSpaceGB from API can be incorrect (shows logical data size, not actual disk usage)
     # Calculate actual used space from capacity - free for accurate percentage
-    used_gb = capacity_gb - free_gb if capacity_gb > 0 else 0
-    is_online = repo.get("isOnline", True)
-    is_outdated = repo.get("isOutOfDate", False)
-    host_name = repo.get("hostName", "")
-    path = repo.get("path", "")
-
-    # Convert to bytes for metrics
-    capacity_bytes = capacity_gb * 1024 * 1024 * 1024
-    free_bytes = free_gb * 1024 * 1024 * 1024
-    used_bytes = used_gb * 1024 * 1024 * 1024
-
-    # Calculate usage percentage
-    if capacity_gb > 0:
-        used_percent = (used_gb / capacity_gb) * 100
-    else:
-        used_percent = 0
-
-    # Check online status
-    if not is_online:
-        yield Result(state=State.CRIT, summary="Repository is OFFLINE")
-        return
-
-    # Check outdated components
-    if is_outdated:
-        yield Result(state=State.WARN, summary="Repository has outdated components")
+    used_gb = capacity_gb - free_gb
+    used_percent = (used_gb / capacity_gb) * 100
+    capacity_bytes = capacity_gb * GIB
+    free_bytes = free_gb * GIB
+    used_bytes = used_gb * GIB
 
     # Check usage levels
     usage_levels = params.get("usage_levels")
@@ -254,6 +233,43 @@ def check_veeam_rest_repositories(
         yield Metric("veeam_rest_repository_free", free_bytes)
     yield Metric("veeam_rest_repository_used", used_bytes)
 
+
+def check_veeam_rest_repositories(
+    item: str,
+    params: Mapping[str, Any],
+    section: Section,
+) -> CheckResult:
+    """Check a single backup repository."""
+    if not section:
+        yield Result(state=State.UNKNOWN, summary="No data received from agent")
+        return
+
+    # O(1) lookup by "Category - Name"
+    repo = section.get(item)
+    if repo is None:
+        yield Result(state=State.UNKNOWN, summary="Repository not found")
+        return
+
+    # Extract repository properties
+    repo_type = repo.get("type", "Unknown")
+    capacity_gb = repo.get("capacityGB", 0)
+    free_gb = repo.get("freeGB", 0)
+    is_online = repo.get("isOnline", True)
+    is_outdated = repo.get("isOutOfDate", False)
+    host_name = repo.get("hostName", "")
+    path = repo.get("path", "")
+
+    # Check online status
+    if not is_online:
+        yield Result(state=State.CRIT, summary="Repository is OFFLINE")
+        return
+
+    # Check outdated components
+    if is_outdated:
+        yield Result(state=State.WARN, summary="Repository has outdated components")
+
+    yield from _check_space(capacity_gb, free_gb, repo.get("usedSpaceGB") or 0, params)
+
     # Additional properties for details
     description = repo.get("description", "")
     repo_id = repo.get("id", "")
@@ -291,6 +307,87 @@ check_plugin_veeam_rest_repositories = CheckPlugin(
     check_function=check_veeam_rest_repositories,
     check_default_parameters={
         "usage_levels": ("fixed", (80.0, 90.0)),  # Warn at 80%, Crit at 90%
+    },
+    check_ruleset_name="veeam_rest_repositories",
+)
+
+
+# =============================================================================
+# SCALE-OUT REPOSITORY TIERS
+# =============================================================================
+
+
+def _get_tier_item(repo: Mapping[str, Any]) -> str | None:
+    """Service item of the tier a repository belongs to, None if it is no extent."""
+    details = repo.get("scaleOutRepositoryDetails") or {}
+    if not details.get("membership") or not details.get("extentType"):
+        return None
+    return f"{details['membership']} {details['extentType']}"
+
+
+def discover_veeam_rest_sobr_tiers(section: Section) -> DiscoveryResult:
+    """Discover the tiers of all scale-out repositories."""
+    items = (_get_tier_item(repo) for repo in section.values())
+    for item in dict.fromkeys(item for item in items if item):
+        yield Service(item=item)
+
+
+def check_veeam_rest_sobr_tiers(
+    item: str,
+    params: Mapping[str, Any],
+    section: Section,
+) -> CheckResult:
+    """Check the space of all extents of a tier together.
+
+    Extents that are offline are reported, but not counted: their space can't be used.
+    """
+    extents = [repo for repo in section.values() if _get_tier_item(repo) == item]
+    if not extents:
+        return
+
+    online = [extent for extent in extents if extent.get("isOnline", True)]
+    offline = [extent["name"] for extent in extents if not extent.get("isOnline", True)]
+
+    if online:
+        capacities = [extent.get("capacityGB") or 0 for extent in online]
+        # A sum is only meaningful if all extents report their capacity
+        limited = all(capacity > 0 for capacity in capacities)
+        yield from _check_space(
+            sum(capacities) if limited else 0,
+            sum(extent.get("freeGB") or 0 for extent in online),
+            sum(extent.get("usedSpaceGB") or 0 for extent in online),
+            params,
+        )
+
+    if offline:
+        yield Result(
+            state=State.WARN if online else State.CRIT,
+            summary=f"Extents: {len(extents)}, offline: {', '.join(offline)}",
+        )
+    else:
+        yield Result(state=State.OK, summary=f"Extents: {len(extents)}")
+
+    for extent in online:
+        capacity = extent.get("capacityGB") or 0
+        free = extent.get("freeGB") or 0
+        if capacity > 0:
+            space = (
+                f"Used: {render.percent((capacity - free) / capacity * 100)}, "
+                f"Free: {render.disksize(free * GIB)}"
+            )
+        else:
+            space = f"Used: {render.disksize((extent.get('usedSpaceGB') or 0) * GIB)}"
+        yield Result(state=State.OK, notice=f"{extent['name']}: {space}")
+
+
+check_plugin_veeam_rest_sobr_tiers = CheckPlugin(
+    name="veeam_rest_sobr_tiers",
+    service_name="Veeam SOBR Tier %s",
+    sections=["veeam_rest_repositories"],
+    discovery_function=discover_veeam_rest_sobr_tiers,
+    check_function=check_veeam_rest_sobr_tiers,
+    check_default_parameters={
+        "usage_levels": ("fixed", (80.0, 90.0)),
     },
     check_ruleset_name="veeam_rest_repositories",
 )

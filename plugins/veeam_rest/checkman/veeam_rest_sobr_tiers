@@ -1,0 +1,29 @@
+title: Veeam Scale-Out Repository Tiers
+agents: veeam_rest
+catalog: app/veeam
+license: GPLv2
+distribution: check_mk
+description:
+ This check monitors the combined space of all extents of a tier
+ (performance, capacity or archive) of a Veeam scale-out backup repository.
+
+ It reports the sum of the capacity, the used and the free space of the
+ extents, and the space of each extent in the details. If the extents don't
+ report a capacity (object storage without a limit), only the used space is
+ shown.
+
+ The check returns:
+ - OK: The tier is within the thresholds and all extents are online
+ - WARN: Usage or free space exceeds the warning threshold or an extent is offline
+ - CRIT: Usage or free space exceeds the critical threshold or all extents are offline
+
+ Extents that are offline are not included in the sums.
+
+ The thresholds for usage percentage and minimum free space are configured
+ with the same ruleset as for single repositories, "Veeam Repositories".
+
+item:
+ The name of the scale-out repository and the tier, e.g. "SOBR1 Performance"
+
+discovery:
+ One service is created for each tier that has extents.
