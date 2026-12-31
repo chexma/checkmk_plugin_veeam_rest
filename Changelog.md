@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- "Veeam Job" services report changed job settings, GitHub issue #8: whether the job is
+  enabled, runs automatically and encrypts its backups. The settings are stored by the
+  service discovery; a deviation is a WARNING, configurable with the new option "State if
+  job settings have changed". Existing services are compared only after a new service
+  discovery that updates the service parameters. A periodic service discovery that
+  updates service parameters automatically also accepts changed settings.
 - New service "Veeam SOBR Tier <name> <tier>" with the combined capacity, used and free
   space of all extents of a scale-out repository tier, GitHub issue #7. It uses the rule
   "Veeam Repositories", with the default levels 80%/90%. Run a service discovery to get

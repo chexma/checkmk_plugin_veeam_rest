@@ -10,12 +10,17 @@ description:
 
  The check returns:
  - OK: Job completed successfully
- - WARN: Job completed with warnings, or job is disabled
+ - WARN: Job completed with warnings, job is disabled, or its settings have changed
  - CRIT: Job failed
  - UNKNOWN: No data or job not found
 
  Optional parameters allow alerting on disabled jobs and
  maximum age of the last successful run.
+
+ The settings of a job (enabled, automatic schedule, backup encryption) are
+ stored by the service discovery. If a setting differs from the stored one,
+ the check goes WARN, or to the configured state. To accept the change, run
+ the service discovery again and update the service parameters.
 
 item:
  The job name
