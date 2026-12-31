@@ -10,7 +10,7 @@ Checkmk 2.4 plugin for monitoring Veeam Backup & Replication (Version 13 and abo
 - **Proxies** - Online/disabled/outdated status
 - **Managed Servers** - vCenter, ESXi, Hyper-V host availability
 - **License** - Status, expiration, instance usage with threshold display
-- **Scale-Out Repositories** - Extent health, tier status
+- **Scale-Out Repositories** - Extent health, tier status, combined capacity and usage per tier
 - **WAN Accelerators** - Cache size, configuration
 - **Replicas** - Disaster recovery replica monitoring (vSphere/Hyper-V)
 - **Configuration Backup** - Veeam config backup status with age thresholds
@@ -37,6 +37,7 @@ See [Installation Guide](Installation.md) for detailed setup instructions includ
 | Veeam License | License status, expiration with thresholds |
 | Veeam Backup Server | Backup server information |
 | Veeam SOBR {name} | Scale-out backup repository status |
+| Veeam SOBR Tier {name} {tier} | Combined capacity and usage of all extents of a tier (Performance, Capacity, Archive) |
 | Veeam WAN {name} | WAN accelerator status |
 | Veeam Replica {name} | DR replica status (vSphere/Hyper-V) |
 | Veeam Config Backup | Configuration backup status and age |
