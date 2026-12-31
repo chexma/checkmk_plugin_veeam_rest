@@ -21,10 +21,11 @@ jobs:
     # Only in plugin repos cloned from the template, not in the template itself
     if: github.repository != 'chexma/checkmk-plugin-template'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # create the release on tags
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to commits: a tag could be moved to other code
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false # the code under test must not get the token
 
       - name: Read Checkmk edition and version from devcontainer.json
         id: cmk
@@ -68,11 +69,34 @@ jobs:
             plugin-dev -c "
               bash .devcontainer/ci.sh ${{ startsWith(github.ref, 'refs/tags/v') && '--build' || '' }}"
 
-      - name: Create release
+      # The site's umask makes the .mkp readable for the site user only
+      - name: Make the MKP readable
         if: startsWith(github.ref, 'refs/tags/v')
+        run: sudo chmod a+r ./*.mkp
+
+      - name: Keep the MKP for the release job
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mkp
+          path: ./*.mkp
+          if-no-files-found: error
+
+  # Separate job: only this one can write to the repo, and it runs no code from it
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mkp
+
+      - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          # The site's umask makes the .mkp readable for the site user only
-          sudo chmod a+r ./*.mkp
           gh release create "$GITHUB_REF_NAME" ./*.mkp --title "$GITHUB_REF_NAME" --generate-notes
