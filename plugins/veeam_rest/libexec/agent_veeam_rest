@@ -12,7 +12,6 @@ https://helpcenter.veeam.com/references/vbr/13/rest/1.3-rev1/tag/SectionOverview
 import argparse
 import json
 import logging
-import pickle
 import sys
 import time
 from dataclasses import dataclass
@@ -47,19 +46,23 @@ class CachePerSection:
 
 
 def get_cache_dir() -> Path:
-    """Get cache directory, trying Checkmk paths first, fallback to /tmp."""
+    """Get cache directory in the site, or in the home directory without Checkmk.
+
+    Not in /tmp: other users could create the directory first and read or
+    replace the files in it.
+    """
     try:
         from cmk.utils import paths
         cache_dir = paths.tmp_dir / "agents" / "agent_veeam_rest"
     except ImportError:
-        cache_dir = Path("/tmp/check_mk_agent/agent_veeam_rest")
-    cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = Path.home() / ".cache" / "check_mk_agent" / "agent_veeam_rest"
+    cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     return cache_dir
 
 
 def get_cache_path(hostname: str, section: str) -> Path:
     """Get path to cache file for a specific host/section."""
-    return get_cache_dir() / f"{hostname}_{section}.pkl"
+    return get_cache_dir() / f"{hostname}_{section}.json"
 
 
 def load_cached_section(hostname: str, section: str, max_age: int) -> tuple[Any, int] | None:
@@ -71,15 +74,14 @@ def load_cached_section(hostname: str, section: str, max_age: int) -> tuple[Any,
     if not cache_path.exists():
         return None
     try:
-        with open(cache_path, "rb") as f:
-            cached = pickle.load(f)
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
         timestamp = cached["timestamp"]
         if timestamp + max_age >= int(time.time()):
             logger.info("Using cached data for section '%s' (age: %ds)",
                        section, int(time.time()) - timestamp)
             return cached["data"], timestamp
         logger.info("Cache expired for section '%s'", section)
-    except (pickle.PickleError, KeyError, OSError) as e:
+    except (OSError, ValueError, KeyError, TypeError) as e:
         logger.warning("Failed to load cache for '%s': %s", section, e)
     return None
 
@@ -89,8 +91,9 @@ def store_cached_section(hostname: str, section: str, data: Any) -> int:
     timestamp = int(time.time())
     cache_path = get_cache_path(hostname, section)
     try:
-        with open(cache_path, "wb") as f:
-            pickle.dump({"timestamp": timestamp, "data": data}, f)
+        cache_path.write_text(
+            json.dumps({"timestamp": timestamp, "data": data}), encoding="utf-8"
+        )
         logger.info("Cached section '%s'", section)
     except OSError as e:
         logger.warning("Failed to cache section '%s': %s", section, e)
@@ -1264,7 +1267,7 @@ def resolve_running_jobs(
     objects: list[dict],
     tasks: list[dict],
     points_by_object: dict[str, list[dict]],
-    run_results: dict[tuple[Any, Any], bool],
+    run_results: dict[str, bool],
 ) -> None:
     """Replace lastRunFailed of objects whose job is running by the last final result.
 
@@ -1274,7 +1277,7 @@ def resolve_running_jobs(
     created by the current run proves that this object is fine.
 
     Args:
-        run_results: (object ID, backup ID) -> lastRunFailed of the previous agent
+        run_results: "<object ID>:<backup ID>" -> lastRunFailed of the previous agent
                      run. Replaced by the current results.
     """
     try:
@@ -1300,7 +1303,7 @@ def resolve_running_jobs(
     def running_job(backup_id: Any) -> dict | None:
         return running.get((backup_info.get(backup_id) or {}).get("jobId"))
 
-    results: dict[tuple[Any, Any], bool] = {}
+    results: dict[str, bool] = {}
     for obj in objects:
         backup_id = obj.get("backupId")
         points = points_by_object.get(obj.get("id") or "", [])
@@ -1312,7 +1315,7 @@ def resolve_running_jobs(
             jobs = [job for rp in points if (job := running_job(rp.get("backupId")))]
             jobs += jobs_by_task_name.get((obj.get("name") or "").lower(), [])
 
-        key = (obj.get("id"), backup_id)
+        key = f"{obj.get('id')}:{backup_id or ''}"
         if jobs:
             started = {job["id"]: _iso_epoch(job.get("lastRun")) for job in jobs}
             has_new_point = any(
@@ -1336,7 +1339,7 @@ def enrich_backup_objects(
     server_name: str,
     tasks: list[dict] | None = None,
     all_restore_points: list[dict] | None = None,
-    run_results: dict[tuple[Any, Any], bool] | None = None,
+    run_results: dict[str, bool] | None = None,
 ) -> list[dict]:
     """Enrich backup objects with restore points, task data, and calculated fields.
 

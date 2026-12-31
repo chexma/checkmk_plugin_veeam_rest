@@ -145,9 +145,9 @@ def test_failure_of_the_other_chain_is_kept():
 
 
 def test_results_of_removed_objects_are_forgotten():
-    run_results = {("gone", None): True}
+    run_results = {"gone:": True}
     _enrich(FakeAPI(), [_object()], [_point(YESTERDAY)], run_results=run_results)
-    assert run_results == {("o1", None): True}
+    assert run_results == {"o1:": True}
 
 
 def test_checks_show_that_the_job_is_running():
