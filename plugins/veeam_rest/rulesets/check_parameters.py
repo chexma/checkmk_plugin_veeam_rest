@@ -66,6 +66,24 @@ def _veeam_rest_jobs_form() -> Dictionary:
                     prefill=DefaultValue(False),
                 ),
             ),
+            "settings_change_state": DictElement(
+                required=False,
+                parameter_form=SingleChoice(
+                    title=Title("State if job settings have changed"),
+                    help_text=Help(
+                        "The service discovery stores whether the job is enabled, runs "
+                        "automatically and encrypts its backups. This state is used if one of "
+                        "these settings differs from the stored one. To accept a change, run "
+                        "the service discovery again and update the service parameters."
+                    ),
+                    elements=[
+                        SingleChoiceElement(name="ok", title=Title("OK")),
+                        SingleChoiceElement(name="warn", title=Title("WARNING")),
+                        SingleChoiceElement(name="crit", title=Title("CRITICAL")),
+                    ],
+                    prefill=DefaultValue("warn"),
+                ),
+            ),
             "result_states": DictElement(
                 required=False,
                 parameter_form=Dictionary(
@@ -220,6 +238,7 @@ def _veeam_rest_jobs_form() -> Dictionary:
                 ),
             ),
         },
+        ignored_elements=("discovered_settings",),  # set by the discovery
     )
 
 

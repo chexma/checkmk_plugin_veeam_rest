@@ -67,6 +67,14 @@ class TaskData(TypedDict, total=False):
     progress: SessionProgress
 
 
+class JobSettings(TypedDict, total=False):
+    """Monitored settings of a job, from /api/v1/jobs."""
+
+    enabled: bool
+    scheduled: bool
+    encrypted: bool
+
+
 class JobData(TypedDict, total=False):
     """Backup job data from /api/v1/jobs/states."""
 
@@ -84,6 +92,7 @@ class JobData(TypedDict, total=False):
     lastRunAgeSeconds: int  # Enriched: seconds since lastRun
     backupServer: str  # Enriched: server name
     sessionProgress: SessionProgress
+    settings: JobSettings  # Enriched: from /api/v1/jobs
 
 
 class RepositoryData(TypedDict, total=False):

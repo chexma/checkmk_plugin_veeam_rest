@@ -4,7 +4,7 @@ Checkmk 2.4 plugin for monitoring Veeam Backup & Replication (Version 13 and abo
 
 ## Features
 
-- **Jobs** - Backup/replication job status with duration & processed data display
+- **Jobs** - Backup/replication job status with duration & processed data display, changed job settings (enabled, schedule, encryption)
 - **Backup Objects** - Per-VM/agent backup status with restore point info
 - **Repositories** - Capacity, usage levels, online status with perfometer
 - **Proxies** - Online/disabled/outdated status

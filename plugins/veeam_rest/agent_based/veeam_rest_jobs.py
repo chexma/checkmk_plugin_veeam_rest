@@ -117,12 +117,15 @@ def _get_job_category(job: dict[str, Any]) -> str:
 
 
 def discover_veeam_rest_jobs(section: Section) -> DiscoveryResult:
-    """Discover backup jobs."""
+    """Discover backup jobs and remember their settings."""
     if not section:
         return
 
-    for item in section:
-        yield Service(item=item)
+    for item, job in section.items():
+        if settings := job.get("settings"):
+            yield Service(item=item, parameters={"discovered_settings": settings})
+        else:
+            yield Service(item=item)
 
 
 # =============================================================================
@@ -161,6 +164,13 @@ JOB_STATUS_MAP = {
     "Idle": "idle",
 }
 
+# Monitored job settings and their display text
+JOB_SETTINGS = {
+    "enabled": "Job",
+    "scheduled": "Automatic schedule",
+    "encrypted": "Backup encryption",
+}
+
 # Convert string state to State enum
 STATE_MAP = {
     "ok": State.OK,
@@ -183,6 +193,26 @@ def _get_status_state(status: str, params: Mapping[str, Any]) -> State:
     status_states = params.get("status_states", {})
     state_str = status_states.get(status, DEFAULT_STATUS_STATE_MAP.get(status, "ok"))
     return STATE_MAP.get(state_str, State.OK)
+
+
+def _check_settings(job: Mapping[str, Any], params: Mapping[str, Any]) -> CheckResult:
+    """Compare the job's settings with those at the time of the discovery."""
+    current_settings = job.get("settings") or {}
+    discovered_settings = params.get("discovered_settings") or {}
+
+    for key, label in JOB_SETTINGS.items():
+        current = current_settings.get(key)
+        if current is None:
+            continue
+        discovered = discovered_settings.get(key, current)
+        text = f"{label}: {'enabled' if current else 'disabled'}"
+        if current == discovered:
+            yield Result(state=State.OK, notice=text)
+        else:
+            yield Result(
+                state=STATE_MAP[params.get("settings_change_state", "warn")],
+                summary=f"{text} (at discovery: {'enabled' if discovered else 'disabled'})",
+            )
 
 
 def check_veeam_rest_jobs(
@@ -245,6 +275,8 @@ def check_veeam_rest_jobs(
             summary_parts.append(f"Processed: {render.bytes(processed_size)}")
 
     yield Result(state=state, summary=", ".join(summary_parts))
+
+    yield from _check_settings(job, params)
 
     # Check max job age
     max_age = params.get("max_job_age")
@@ -355,6 +387,7 @@ check_plugin_veeam_rest_jobs = CheckPlugin(
     check_function=check_veeam_rest_jobs,
     check_default_parameters={
         "ignore_disabled": False,
+        "settings_change_state": "warn",
         "result_states": {},  # Use defaults from DEFAULT_RESULT_STATE_MAP
         "status_states": {},  # Use defaults from DEFAULT_STATUS_STATE_MAP
     },

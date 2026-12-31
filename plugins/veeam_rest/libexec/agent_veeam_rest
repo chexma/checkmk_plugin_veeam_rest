@@ -530,6 +530,10 @@ class VeeamRestAPI:
             self._job_states = self._get_paginated("/api/v1/jobs/states")
         return self._job_states
 
+    def get_jobs(self) -> list[dict]:
+        """Get the configuration of all jobs."""
+        return self._get_paginated("/api/v1/jobs")
+
     def get_session(self, session_id: str) -> dict:
         """Get a single session (e.g. the current session of a job)."""
         return self._get(f"/api/v1/sessions/{session_id}")
@@ -857,6 +861,52 @@ def output_section(
     if redactor:
         data = redactor.redact(data)
     print(json.dumps(data, default=str))
+
+
+# Where the job models keep the encryption settings, depending on the job type
+ENCRYPTION_PATHS = (
+    ("storage", "advancedSettings", "storageData", "encryption"),
+    ("storage", "advancedSettings", "encryption"),
+    ("target", "advancedSettings", "storageData", "encryption"),
+    ("backupRepository", "advancedSettings", "storageData", "encryption"),
+    ("encryption",),
+)
+
+
+def _nested(data: Any, *path: str) -> Any:
+    """Value at the path of nested dicts, None if there is none."""
+    for key in path:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
+
+
+def add_job_settings(api: "VeeamRestAPI", jobs: list[dict]) -> list[dict]:
+    """Add the monitored settings of each job from /api/v1/jobs to its state.
+
+    `settings` has the keys enabled, scheduled and encrypted, as far as the job
+    type has these settings. Without the job's settings, its state is unchanged.
+    """
+    try:
+        models = {model.get("id"): model for model in api.get_jobs()}
+    except VeeamAPIError as e:
+        logger.warning("Cannot fetch the job settings: %s", e)
+        return jobs
+
+    for job in jobs:
+        model = models.get(job.get("id"))
+        if model is None:
+            continue
+        disabled = model.get("isDisabled")
+        encryption = (_nested(model, *path, "isEnabled") for path in ENCRYPTION_PATHS)
+        settings = {
+            "enabled": None if disabled is None else not disabled,
+            "scheduled": _nested(model, "schedule", "runAutomatically"),
+            "encrypted": next((value for value in encryption if value is not None), None),
+        }
+        job["settings"] = {key: value for key, value in settings.items() if value is not None}
+    return jobs
 
 
 def enrich_job_data(jobs: list[dict], server_name: str) -> list[dict]:
@@ -1700,6 +1750,7 @@ def main() -> int:
                 else:
                     jobs = api.get_job_states()
                     jobs = enrich_job_data(jobs, server_name)
+                    jobs = add_job_settings(api, jobs)
                     timestamp = store_cached_section(hostname_for_cache, "jobs", jobs) if cache_interval else None
                     output_section("jobs", jobs, redactor, timestamp, cache_interval)
             except VeeamAPIError as e:
