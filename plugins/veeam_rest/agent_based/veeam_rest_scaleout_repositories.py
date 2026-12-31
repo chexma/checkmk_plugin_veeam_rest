@@ -160,19 +160,14 @@ def check_veeam_rest_scaleout_repositories(
     # Check capacity tier
     capacity_tier = repo.get("capacityTier")
     if capacity_tier:
-        capacity_enabled = capacity_tier.get("enabled", False)
+        capacity_enabled = capacity_tier.get("isEnabled", False)
         if capacity_enabled:
-            offload_window = capacity_tier.get("offloadWindow", {})
-            is_enabled = offload_window.get("enabled", False)
-            yield Result(
-                state=State.OK,
-                notice=f"Capacity tier: enabled (offload {'active' if is_enabled else 'disabled'})",
-            )
+            yield Result(state=State.OK, notice="Capacity tier: enabled")
 
     # Check archive tier
     archive_tier = repo.get("archiveTier")
     if archive_tier:
-        archive_enabled = archive_tier.get("enabled", False)
+        archive_enabled = archive_tier.get("isEnabled", False)
         if archive_enabled:
             yield Result(state=State.OK, notice="Archive tier: enabled")
 

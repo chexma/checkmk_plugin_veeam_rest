@@ -86,6 +86,7 @@ JOB_TYPE_CATEGORY = {
     "LegacyBackupCopy": "Legacy Copy",
     # Agent Backup
     "WindowsAgentBackup": "Windows Agent",
+    "WindowsAgentBackupFailoverCluster": "Windows Agent",
     "LinuxAgentBackup": "Linux Agent",
     "WindowsAgentBackupWorkstationPolicy": "Win Workstation",
     "LinuxAgentBackupWorkstationPolicy": "Linux Workstation",
@@ -145,6 +146,7 @@ DEFAULT_STATUS_STATE_MAP = {
     "Stopping": "ok",
     "Stopped": "ok",
     "Starting": "ok",
+    "Idle": "ok",
 }
 
 # Mapping of Veeam job status to display text
@@ -156,6 +158,7 @@ JOB_STATUS_MAP = {
     "Stopping": "stopping",
     "Stopped": "stopped",
     "Starting": "starting",
+    "Idle": "idle",
 }
 
 # Convert string state to State enum

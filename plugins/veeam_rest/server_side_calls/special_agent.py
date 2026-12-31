@@ -53,6 +53,11 @@ def _agent_arguments(
     if "timeout" in params:
         args.extend(["--timeout", str(params["timeout"])])
 
+    # REST API version: chosen by the agent unless set
+    api_version = params.get("api_version", "auto")
+    if api_version != "auto":
+        args.extend(["--api-version", f"1.3-{api_version}"])
+
     # Sections to collect
     sections = params.get("sections", ["jobs", "repositories", "proxies"])
     if sections:
