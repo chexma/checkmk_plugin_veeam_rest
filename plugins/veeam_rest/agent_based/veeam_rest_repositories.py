@@ -85,13 +85,19 @@ REPO_TYPE_CATEGORY = {
     "WasabiCloud": "Wasabi",
     "VeeamDataCloudVault": "Veeam Cloud",
     "SmartObjectS3": "S3",
+    "S3Integrated": "S3",
     "Cloud": "Cloud",
     # Deduplication appliances
+    # (the second name of a type is the one used since API revision 1.3-rev2/rev3)
     "DDBoost": "DataDomain",
+    "DellDataDomain": "DataDomain",
     "ExaGrid": "ExaGrid",
     "HPStoreOnceIntegration": "StoreOnce",
     "HPStoreOnce": "StoreOnce",
+    "HPEStoreOnce": "StoreOnce",
+    "HPEStoreOnceCloudBank": "HPStoreOnceCloudBank",
     "Quantum": "Quantum",
+    "QuantumDXi": "Quantum",
     "Infinidat": "Infinidat",
     "Fujitsu": "Fujitsu",
     # Other
@@ -200,7 +206,7 @@ def check_veeam_rest_repositories(
         yield from check_levels(
             used_percent,
             levels_upper=levels,
-            metric_name="repository_used_percent",
+            metric_name="veeam_rest_repository_used_percent",
             label="Used",
             render_func=render.percent,
             boundaries=(0, 100),

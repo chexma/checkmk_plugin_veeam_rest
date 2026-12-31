@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- REST API versions 1.3-rev2 (Veeam 13.1) and 1.3-rev3 (Veeam 13.2), GitHub issue #5.
+  The agent uses the newest version the server accepts; the new option "REST API
+  Version" in the special agent rule overrides it. With 1.3-rev1, jobs and backup
+  services disappeared when a newer server had job types unknown to that version.
 - Agent backups (Windows/Linux) now get a backup result: since the API has no task
   sessions for them, the result, duration and warning/error message of the job's last
   session are used if the job protects only this computer.
@@ -12,6 +16,18 @@ All notable changes to this project will be documented in this file.
   ("Older restore point malware scan"), not only the status of the latest one.
 
 ### Fixed
+- **False "Last backup failed" while a backup job is running** (GitHub issue #6): Veeam
+  reports `lastRunFailed` for objects of a running job although nothing failed. Until
+  the job has finished, the result of its previous run is shown, and a restore point
+  created by the current run clears a previous failure.
+- **Veeam Security and Compliance Analysis** never got any results: up to 1.3-rev2, the
+  API returns them in a different field than the agent read. The service can now go
+  WARN for failed best practices.
+- **Veeam Repository**: the usage metric is now always
+  `veeam_rest_repository_used_percent`. With levels configured (the default) it was
+  named `repository_used_percent`, so the perfometer was missing. The history of this
+  metric starts anew.
+- **Veeam SOBR**: enabled capacity and archive tiers are now shown in the details.
 - Restore points are attributed to their backup object via the backup chain
   (`backupId`) instead of by name. This fixes missing restore points for Linux agent
   backups (restore point named by IP address) and file backup jobs with several shares

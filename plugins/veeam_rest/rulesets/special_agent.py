@@ -32,7 +32,7 @@ def _parameter_form() -> Dictionary:
         help_text=Help(
             "This rule configures the special agent for monitoring "
             "Veeam Backup & Replication servers via REST API. "
-            "Requires Veeam B&R 12.0 or later with REST API enabled on port 9419."
+            "Requires Veeam B&R 13.0.1 or later with REST API enabled on port 9419."
         ),
         elements={
             # Connection settings
@@ -79,6 +79,24 @@ def _parameter_form() -> Dictionary:
                     help_text=Help("Timeout in seconds for API requests"),
                     prefill=DefaultValue(60),
                     custom_validate=(validators.NumberInRange(min_value=5, max_value=300),),
+                ),
+            ),
+            "api_version": DictElement(
+                required=False,
+                parameter_form=SingleChoice(
+                    title=Title("REST API Version"),
+                    help_text=Help(
+                        "By default, the newest version accepted by the Veeam server is used. "
+                        "Select a version only if this does not work: with a version older than "
+                        "the server, services such as the backup jobs can disappear."
+                    ),
+                    elements=[
+                        SingleChoiceElement(name="auto", title=Title("Automatic")),
+                        SingleChoiceElement(name="rev1", title=Title("1.3-rev1 (Veeam 13.0.1)")),
+                        SingleChoiceElement(name="rev2", title=Title("1.3-rev2 (Veeam 13.1)")),
+                        SingleChoiceElement(name="rev3", title=Title("1.3-rev3 (Veeam 13.2)")),
+                    ],
+                    prefill=DefaultValue("auto"),
                 ),
             ),
             # Data collection options

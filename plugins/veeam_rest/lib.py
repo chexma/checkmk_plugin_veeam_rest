@@ -123,6 +123,7 @@ class BackupObjectData(TypedDict, total=False):
     jobName: str  # Enriched: from job lookup
     restorePointsCount: int
     lastRunFailed: bool
+    jobRunning: bool
     backupServer: str  # Enriched: server name
     backupAgeSeconds: int  # Enriched: seconds since last backup
     taskData: TaskData
@@ -407,6 +408,12 @@ def yield_backup_metrics(
         render_func=lambda x: str(int(x)),
         label="Restore points",
     )
+
+    if data.get("jobRunning"):
+        yield Result(
+            state=State.OK,
+            notice="Backup job is running, showing the result of the previous run",
+        )
 
     # --- Warning Info from Task Sessions ---
     warning_info = data.get("warningInfo")

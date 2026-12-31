@@ -292,7 +292,9 @@ class TokenStore:
 class VeeamRestAPI:
     """Veeam Backup & Replication REST API client with OAuth2 authentication."""
 
-    API_VERSION = "1.3-rev1"
+    # Newest first. The response models differ, see the callers and
+    # https://helpcenter.veeam.com/references/vbr/13/rest/1.3-rev3/tag/SectionChangelog
+    API_VERSIONS = ("1.3-rev3", "1.3-rev2", "1.3-rev1")
     TOKEN_PATH = "/api/oauth2/token"
     # Seconds a stored access token must still be valid to be reused
     MIN_TOKEN_VALIDITY = 60
@@ -306,15 +308,17 @@ class VeeamRestAPI:
         verify_ssl: bool = True,
         timeout: int = 60,
         token_store: TokenStore | None = None,
+        api_version: str | None = None,
     ):
         self.base_url = f"https://{hostname}:{port}"
         self.verify_ssl = verify_ssl
         self.timeout = timeout
         self.session = requests.Session()
         self.session.headers.update({
-            "x-api-version": self.API_VERSION,
+            "x-api-version": api_version or self.API_VERSIONS[-1],
             "Accept": "application/json",
         })
+        self._api_version_known = api_version is not None
         self._backup_info_map: dict[str, dict] | None = None
         self._job_states: list[dict] | None = None
         self._username = username
@@ -370,7 +374,7 @@ class VeeamRestAPI:
                 data=data,
                 headers={
                     "Content-Type": "application/x-www-form-urlencoded",
-                    "x-api-version": self.API_VERSION,
+                    "x-api-version": self.session.headers["x-api-version"],
                 },
                 verify=self.verify_ssl,
                 timeout=self.timeout,
@@ -399,8 +403,34 @@ class VeeamRestAPI:
             self._token_store.store(access_token, refresh_token, expires_at)
         logger.info("%s successful", action)
 
+    def _select_api_version(self) -> None:
+        """Use the newest API revision that the server accepts.
+
+        With a revision older than the server, it answers HTTP 500 as soon as a
+        response contains something the revision does not know, e.g. a new job type.
+        The revision is found by trying, because the server's build number is only
+        readable for Backup Administrators, not for the recommended Backup Viewer.
+        """
+        self._api_version_known = True  # first, _get() would end up here again
+        for api_version in self.API_VERSIONS:
+            self.session.headers["x-api-version"] = api_version
+            try:
+                self._get("/api/v1/jobs/states", {"skip": 0, "limit": 1})
+            except VeeamAPIError as e:
+                if e.status is None:
+                    # Not an answer of the server (e.g. timeout): says nothing about it
+                    self._api_version_known = False
+                    raise
+                logger.info("API version %s not usable: %s", api_version, e)
+            else:
+                logger.info("Using API version %s", api_version)
+                return
+        # Nothing worked: stay with the oldest one, the actual request reports the error
+
     def _get(self, endpoint: str, params: dict | None = None) -> Any:
         """Make authenticated GET request."""
+        if not self._api_version_known:
+            self._select_api_version()
         url = f"{self.base_url}{endpoint}"
         logger.info("GET %s", endpoint)
 
@@ -531,8 +561,22 @@ class VeeamRestAPI:
         return self._get_paginated("/api/v1/backupInfrastructure/managedServers")
 
     def get_license(self) -> dict:
-        """Get license information."""
-        return self._get("/api/v1/license")
+        """Get license information.
+
+        Since 1.3-rev2 the expiration dates are given per license section
+        (instances, sockets) instead of once for the license. The earliest one
+        is set as the license's date, as in 1.3-rev1.
+        """
+        license_info = self._get("/api/v1/license")
+        summaries = [
+            license_info.get(key) or {}
+            for key in ("instanceLicenseSummary", "socketLicenseSummary")
+        ]
+        for field in ("expirationDate", "supportExpirationDate"):
+            dates = [s[field] for s in summaries if _iso_epoch(s.get(field)) is not None]
+            if dates and not license_info.get(field):
+                license_info[field] = min(dates, key=lambda d: _iso_epoch(d) or 0.0)
+        return license_info
 
     def get_scaleout_repositories(self) -> list[dict]:
         """Get all scale-out backup repositories."""
@@ -560,9 +604,14 @@ class VeeamRestAPI:
     def get_security_best_practices(self) -> list[dict]:
         """Get security analyzer best practices results.
 
-        Returns list of best practice checks with compliance status.
+        Returns list of best practice checks with compliance status. Up to
+        1.3-rev2 they are in `items` without pagination, since 1.3-rev3 in `data`.
         """
-        return self._get_paginated("/api/v1/securityAnalyzer/bestPractices")
+        endpoint = "/api/v1/securityAnalyzer/bestPractices"
+        response = self._get(endpoint)
+        if "items" in response:
+            return response["items"] or []
+        return self._get_paginated(endpoint)
 
     def get_backup_objects(self) -> list[dict]:
         """Get all backup objects (VMs, agents, etc.)."""
@@ -913,6 +962,11 @@ MALWARE_SEVERITY = {"Clean": 0, "Informative": 1, "Suspicious": 2, "Infected": 3
 
 ISSUE_SEVERITY = {"Warning": 1, "Failed": 2}
 
+RUNNING_JOB_STATUSES = ("Starting", "Running", "Stopping")
+
+RUN_RESULTS_MAX_AGE = 30 * 86400
+"""Seconds the last final backup results are kept if the agent doesn't run."""
+
 
 def _iso_epoch(value: Any) -> float | None:
     """Parse an ISO 8601 timestamp to unix time, None if missing or invalid."""
@@ -1039,7 +1093,8 @@ def merge_backup_objects(objects: list[dict]) -> list[dict]:
 
     - the object with the newest restore point is the base (job, task data, age)
     - restorePointsCount is the highest of all chains
-    - a failed last run, warnings and malware findings of any chain are kept
+    - a failed last run, a running job, warnings and malware findings of any
+      chain are kept
     """
     groups: dict[str, list[dict]] = {}
     for obj in objects:
@@ -1066,6 +1121,8 @@ def merge_backup_objects(objects: list[dict]) -> list[dict]:
             obj.get("restorePointsCount") or 0 for obj in group
         )
         result["lastRunFailed"] = any(obj.get("lastRunFailed") for obj in group)
+        if any(obj.get("jobRunning") for obj in group):
+            result["jobRunning"] = True
         warnings = [obj["warningInfo"] for obj in group if obj.get("warningInfo")]
         if warnings:
             result["warningInfo"] = max(
@@ -1152,12 +1209,84 @@ def add_job_session_fallback(api: "VeeamRestAPI", objects: list[dict]) -> None:
             }
 
 
+def resolve_running_jobs(
+    api: "VeeamRestAPI",
+    objects: list[dict],
+    tasks: list[dict],
+    points_by_object: dict[str, list[dict]],
+    run_results: dict[tuple[Any, Any], bool],
+) -> None:
+    """Replace lastRunFailed of objects whose job is running by the last final result.
+
+    While a job runs, the API reports lastRunFailed=true for objects that did not
+    fail (still to be processed, or waiting for the retry of other objects). Until
+    the job has finished, the result of its previous run is used. A restore point
+    created by the current run proves that this object is fine.
+
+    Args:
+        run_results: (object ID, backup ID) -> lastRunFailed of the previous agent
+                     run. Replaced by the current results.
+    """
+    try:
+        running = {
+            job["id"]: job
+            for job in api.get_job_states()
+            if job.get("id") and job.get("status") in RUNNING_JOB_STATUSES
+        }
+        backup_info = api.get_backup_info_map()
+    except VeeamAPIError as e:
+        logger.warning("Cannot fetch jobs to find the running ones: %s", e)
+        return
+
+    job_by_session = {
+        job["sessionId"]: job for job in running.values() if job.get("sessionId")
+    }
+    jobs_by_task_name: dict[str, list[dict]] = {}
+    for task in tasks:
+        job = job_by_session.get(task.get("sessionId"))
+        if job:
+            jobs_by_task_name.setdefault((task.get("name") or "").lower(), []).append(job)
+
+    def running_job(backup_id: Any) -> dict | None:
+        return running.get((backup_info.get(backup_id) or {}).get("jobId"))
+
+    results: dict[tuple[Any, Any], bool] = {}
+    for obj in objects:
+        backup_id = obj.get("backupId")
+        points = points_by_object.get(obj.get("id") or "", [])
+        if backup_id:
+            jobs = [job] if (job := running_job(backup_id)) else []
+        else:
+            # Before 1.3-rev2, the chain is only known by restore points and tasks.
+            # The object may be in several chains: any running job counts.
+            jobs = [job for rp in points if (job := running_job(rp.get("backupId")))]
+            jobs += jobs_by_task_name.get((obj.get("name") or "").lower(), [])
+
+        key = (obj.get("id"), backup_id)
+        if jobs:
+            started = {job["id"]: _iso_epoch(job.get("lastRun")) for job in jobs}
+            has_new_point = any(
+                (job := running_job(rp.get("backupId"))) is not None
+                and (start := started.get(job["id"])) is not None
+                and (created := _iso_epoch(rp.get("creationTime"))) is not None
+                and created >= start
+                for rp in points
+            )
+            obj["jobRunning"] = True
+            obj["lastRunFailed"] = not has_new_point and run_results.get(key, False)
+        results[key] = bool(obj.get("lastRunFailed")) or results.get(key, False)
+
+    run_results.clear()
+    run_results.update(results)
+
+
 def enrich_backup_objects(
     api: "VeeamRestAPI",
     objects: list[dict],
     server_name: str,
     tasks: list[dict] | None = None,
     all_restore_points: list[dict] | None = None,
+    run_results: dict[tuple[Any, Any], bool] | None = None,
 ) -> list[dict]:
     """Enrich backup objects with restore points, task data, and calculated fields.
 
@@ -1165,7 +1294,8 @@ def enrich_backup_objects(
        (see group_restore_points_by_object()), task sessions by object name.
     2. Objects without task data (agent backups) get the result of their job's
        session, if the job protects only this object.
-    3. Objects with the same name (several backup chains) are merged.
+    3. lastRunFailed is not used while the job is running (see resolve_running_jobs()).
+    4. Objects with the same name (several backup chains) are merged.
 
     Args:
         api: VeeamRestAPI instance for chain lookups and fallback per-object calls.
@@ -1174,6 +1304,7 @@ def enrich_backup_objects(
         tasks: Pre-fetched task sessions (from get_task_sessions).
         all_restore_points: Pre-fetched restore points (from get_all_restore_points).
                            If None, falls back to slow per-object API calls.
+        run_results: Final results of the previous agent run, updated in place.
 
     Returns:
         Enriched (and merged) backup objects with:
@@ -1201,8 +1332,9 @@ def enrich_backup_objects(
             task_name = task.get("name", "").lower()
             if task_name:
                 existing = task_by_name.get(task_name)
-                if not existing or task.get("endTime", "") > existing.get(
-                    "endTime", ""
+                # A running task has no end time yet
+                if not existing or (task.get("endTime") or "") > (
+                    existing.get("endTime") or ""
                 ):
                     task_by_name[task_name] = task
 
@@ -1238,6 +1370,7 @@ def enrich_backup_objects(
             # Fallback to per-object API call (slow path)
             try:
                 points = api.get_object_restore_points(object_id)
+                points_by_object[object_id] = points
             except VeeamAPIError:
                 pass
 
@@ -1267,6 +1400,13 @@ def enrich_backup_objects(
             )
 
     add_job_session_fallback(api, objects)
+    resolve_running_jobs(
+        api,
+        objects,
+        tasks or [],
+        points_by_object,
+        run_results if run_results is not None else {},
+    )
     return merge_backup_objects(objects)
 
 
@@ -1351,6 +1491,12 @@ def parse_arguments() -> argparse.Namespace:
         type=int,
         default=60,
         help="API timeout in seconds (default: 60)"
+    )
+    parser.add_argument(
+        "--api-version",
+        choices=VeeamRestAPI.API_VERSIONS,
+        default=None,
+        help="REST API version to use (default: newest one the server accepts)"
     )
     parser.add_argument(
         "--sections",
@@ -1507,6 +1653,7 @@ def main() -> int:
             verify_ssl=not args.no_cert_check,
             timeout=args.timeout,
             token_store=get_token_store(args.hostname, args.port, args.username),
+            api_version=args.api_version,
         )
 
         logger.warning("Collecting %d sections...", len(args.sections))
@@ -1591,9 +1738,15 @@ def main() -> int:
                         except VeeamAPIError:
                             pass  # Tasks not available, continue without
 
-                    enriched_backup_objects = enrich_backup_objects(
-                        api, backup_objects, server_name, tasks, all_restore_points
+                    # Independent of the cache settings: needed while a job is running
+                    stored = load_cached_section(
+                        hostname_for_cache, "backup_results", RUN_RESULTS_MAX_AGE
                     )
+                    run_results = stored[0] if stored else {}
+                    enriched_backup_objects = enrich_backup_objects(
+                        api, backup_objects, server_name, tasks, all_restore_points, run_results
+                    )
+                    store_cached_section(hostname_for_cache, "backup_results", run_results)
 
                     # Cache the enriched result
                     if cache_interval and enriched_backup_objects:
